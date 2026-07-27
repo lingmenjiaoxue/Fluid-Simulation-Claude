@@ -1,0 +1,3182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>Ink &amp; Water — WebGL2 Fluid Simulation</title>
+  <style>
+/* ------------------------------------------------------------------
+   Ink & Water — presentation layer.
+   Goals: true fullscreen, zero page scrolling, no layout thrash from
+   the per-frame stats readout (fixed positioning + tabular numerals).
+   ------------------------------------------------------------------ */
+
+:root {
+  --bg: #04060a;
+  --panel-bg: rgba(10, 14, 22, 0.72);
+  --panel-border: rgba(150, 190, 255, 0.14);
+  --text: #dbe6f5;
+  --text-dim: #8b9bb4;
+  --accent: #5ad0ff;
+  --accent-2: #b46bff;
+  --radius: 12px;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;           /* no page scrolling, ever */
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  overscroll-behavior: none;  /* kill pull-to-refresh / rubber banding */
+}
+
+body {
+  position: fixed;
+  inset: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#scene {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;         /* pointer events only: no scroll/zoom gestures */
+  cursor: crosshair;
+  background: var(--bg);
+}
+
+/* ---------------------------------------------------------------- panel */
+
+.panel {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  z-index: 10;
+  width: 268px;
+  max-height: calc(100vh - 28px);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+  user-select: none;
+  transition: max-height 0.22s ease;
+}
+
+.panel__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 10px 10px 12px;
+  flex: 0 0 auto;
+}
+
+.panel__dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: linear-gradient(140deg, var(--accent), var(--accent-2));
+  box-shadow: 0 0 10px rgba(90, 208, 255, 0.8);
+}
+
+.panel__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text);
+  flex: 1 1 auto;
+}
+
+.panel__toggle {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-dim);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+.panel__toggle:hover { color: var(--text); background: rgba(255, 255, 255, 0.1); }
+
+.panel__body {
+  padding: 2px 12px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 1 1 auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+.panel__body::-webkit-scrollbar { width: 8px; }
+.panel__body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+}
+
+.panel.is-collapsed .panel__body { display: none; }
+.panel.is-collapsed { max-height: 44px; }
+
+.group__label {
+  margin: 12px 0 6px;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+/* control rows ---------------------------------------------------- */
+
+.ctrl {
+  margin: 9px 0;
+}
+
+.ctrl__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 4px;
+  gap: 8px;
+}
+
+.ctrl__name { color: var(--text); }
+
+.ctrl__value {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  min-width: 46px;
+  text-align: right;
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+  display: block;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: linear-gradient(140deg, var(--accent), var(--accent-2));
+  border: none;
+  box-shadow: 0 0 8px rgba(90, 208, 255, 0.55);
+}
+input[type="range"]::-moz-range-track {
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: none;
+  border-radius: 50%;
+  background: linear-gradient(140deg, var(--accent), var(--accent-2));
+}
+input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+/* toggles --------------------------------------------------------- */
+
+.toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 8px 0;
+  cursor: pointer;
+}
+
+.toggle__switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  transition: background 0.18s;
+  flex: 0 0 auto;
+}
+.toggle__switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #9fb0c8;
+  transition: transform 0.18s, background 0.18s;
+}
+.toggle.is-on .toggle__switch { background: rgba(90, 208, 255, 0.32); }
+.toggle.is-on .toggle__switch::after {
+  transform: translateX(16px);
+  background: linear-gradient(140deg, var(--accent), var(--accent-2));
+}
+
+/* buttons --------------------------------------------------------- */
+
+.buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.btn {
+  padding: 8px 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(150, 190, 255, 0.3); }
+.btn:active { transform: translateY(1px); }
+.btn--wide { grid-column: 1 / -1; }
+
+.note {
+  margin: 10px 0 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+.note kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 4px;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* ---------------------------------------------------------------- stats */
+
+.stats {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 11px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--panel-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;   /* stable width => no reflow jitter */
+  color: var(--text-dim);
+  pointer-events: none;
+  /* contain layout/paint so text updates never dirty the rest of the page */
+  contain: layout style paint;
+  min-width: 118px;
+}
+.stats b { color: var(--accent); font-weight: 600; }
+.stats[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- hint */
+
+.hint {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  background: rgba(10, 14, 22, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  letter-spacing: 0.03em;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.6s ease;
+}
+.hint.is-hidden { opacity: 0; }
+
+/* ------------------------------------------------------------ fallback */
+
+.fallback {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 40%, #101826, #04060a 70%);
+}
+.fallback[hidden] { display: none; }
+
+.fallback__card {
+  max-width: 460px;
+  padding: 26px 28px;
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+  background: rgba(12, 17, 26, 0.9);
+  text-align: center;
+}
+.fallback__card h1 { margin: 0 0 12px; font-size: 19px; letter-spacing: 0.02em; }
+.fallback__card p { margin: 0 0 10px; font-size: 13px; line-height: 1.6; color: var(--text-dim); }
+.fallback__hint { font-size: 12px !important; }
+.fallback code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--accent);
+}
+
+/* --------------------------------------------------------- small screens */
+
+@media (max-width: 560px) {
+  .panel { width: calc(100vw - 28px); }
+  .hint { bottom: 14px; font-size: 11px; }
+}
+  </style>
+</head>
+<body>
+  <!-- The simulation surface. Sized in device pixels by main.js, laid out by CSS. -->
+  <canvas id="scene" aria-label="Interactive fluid simulation canvas"></canvas>
+
+  <!-- Shown only when WebGL2 (or float render targets) are unavailable. -->
+  <div id="fallback" class="fallback" hidden>
+    <div class="fallback__card">
+      <h1>WebGL2 unavailable</h1>
+      <p id="fallback-reason">This simulation needs a WebGL2 context with floating point render targets.</p>
+      <p class="fallback__hint">
+        Try a recent version of Chrome, Edge, Firefox or Safari, make sure hardware
+        acceleration is enabled, and check that <code>webgl2</code> is not blocked.
+      </p>
+    </div>
+  </div>
+
+  <!-- Compact collapsible control panel. Contents are generated by src/ui.js. -->
+  <aside id="panel" class="panel" aria-label="Simulation controls">
+    <header class="panel__head">
+      <span class="panel__dot" aria-hidden="true"></span>
+      <h2 class="panel__title">Ink &amp; Water</h2>
+      <button id="panel-toggle" class="panel__toggle" type="button"
+              aria-expanded="true" aria-controls="panel-body" title="Collapse panel (H)">–</button>
+    </header>
+    <div id="panel-body" class="panel__body"></div>
+  </aside>
+
+  <!-- Performance readout. Updated with textContent on a throttled timer only. -->
+  <div id="stats" class="stats" role="status" aria-live="off">
+    <span class="stats__row"><b id="stat-fps">--</b> fps</span>
+    <span class="stats__row"><b id="stat-particles">0</b> particles</span>
+    <span class="stats__row"><b id="stat-res">--</b> sim</span>
+  </div>
+
+  <div id="hint" class="hint">move the pointer to stir the ink</div>
+
+  <script>
+/*
+ * Ink & Water — single-file build. Generated by scripts/build.js.
+ * Do not edit: change the modules under src/ and rebuild.
+ * Modules, in dependency order:
+ *   src/config.js
+ *   src/glcore.js
+ *   src/shaders/common.js
+ *   src/shaders/fluid.js
+ *   src/shaders/bloom.js
+ *   src/fluid.js
+ *   src/shaders/particles.js
+ *   src/particles.js
+ *   src/input.js
+ *   src/ui.js
+ *   src/quality.js
+ *   src/main.js
+ */
+(function () {
+"use strict";
+
+// ---- src/config.js -------------------------------------------------
+/**
+ * Central configuration for the whole simulation.
+ *
+ * Everything tweakable lives here so the UI, the fluid solver and the particle
+ * system all read from one mutable object. The UI writes straight into `config`
+ * (no events, no copies) which keeps the per-frame cost at zero.
+ */
+
+/**
+ * Discrete quality tiers. `sim` drives the velocity/pressure grid, `dye` drives
+ * the colour (ink) grid. The adaptive quality watchdog walks this ladder down
+ * when the frame budget is consistently blown.
+ */
+const QUALITY_LEVELS = [
+  { name: 'Very low', sim: 64, dye: 256, pressureIterations: 12, bloomIterations: 5 },
+  { name: 'Low', sim: 96, dye: 384, pressureIterations: 16, bloomIterations: 6 },
+  { name: 'Medium', sim: 112, dye: 512, pressureIterations: 18, bloomIterations: 7 },
+  { name: 'High', sim: 128, dye: 768, pressureIterations: 20, bloomIterations: 8 },
+  { name: 'Ultra', sim: 192, dye: 1024, pressureIterations: 26, bloomIterations: 8 },
+];
+
+const DEFAULT_QUALITY = 3; // "High" — smooth on a modern desktop GPU
+
+/** Hard ceiling on the particle buffers. Sliders cannot exceed this. */
+const MAX_PARTICLES = 200000;
+
+const config = {
+  // ---- resolution / performance -------------------------------------
+  quality: DEFAULT_QUALITY,
+  /** Device pixel ratio cap. 2 keeps retina sharp without quadrupling fill cost. */
+  maxDevicePixelRatio: 2,
+  /** Simulation runs on a fixed timestep for stability; frames are clamped. */
+  maxTimestep: 1 / 60,
+  minTimestep: 1 / 240,
+
+  // ---- fluid solver ---------------------------------------------------
+  /** Velocity damping per second. Higher == thicker, more viscous fluid. */
+  viscosity: 0.28,
+  /** Ink fade per second. Higher == ink disappears faster. */
+  dyeDissipation: 0.62,
+  /** Pressure field carry-over between frames (helps the solver converge). */
+  pressureDissipation: 0.8,
+  /** Vorticity confinement strength — puts the small curls back in. */
+  vorticity: 26,
+  /** Gaussian radius of pointer splats, in fractions of the smaller screen axis. */
+  splatRadius: 0.14,
+  /** Multiplier on pointer velocity injected into the field. */
+  pointerForce: 5800,
+  /** How much ink each pointer sample deposits. */
+  inkAmount: 0.26,
+
+  // ---- ripples (height field wave equation) ---------------------------
+  /** Amplitude of the bump a moving pointer stamps into the height field. */
+  rippleStrength: 0.55,
+  /** Per-step energy retention of the wave field (1 == no damping). */
+  rippleDamping: 0.994,
+  /** Wave propagation speed squared. Must stay <= 0.5 for stability. */
+  rippleSpeed: 0.36,
+  /** How strongly the height gradient bends the ink underneath. */
+  refraction: 0.35,
+  /** Specular sheen from the water surface. */
+  specular: 0.5,
+
+  // ---- colour / look ---------------------------------------------------
+  /** Hue rotations per second for the ink colour cycle. */
+  colorSpeed: 0.14,
+  /** Post-process bloom. */
+  bloom: true,
+  bloomIntensity: 0.62,
+  bloomThreshold: 0.5,
+  bloomSoftKnee: 0.7,
+  exposure: 1.25,
+
+  // ---- particles --------------------------------------------------------
+  particlesEnabled: true,
+  particleCount: 30000,
+  particleSize: 1.6,
+  particleOpacity: 0.28,
+  /** Multiplier applied to the sampled fluid velocity when advecting particles. */
+  particleSpeed: 1.0,
+  particleLifeMin: 2.4,
+  particleLifeMax: 7.0,
+
+  // ---- ambient motion (keeps the fluid alive without input) --------------
+  /** Strength of the slow curl-noise field applied every frame. */
+  ambientForce: 0.5,
+  /** Seconds between automatic ink drops when the pointer has been idle. */
+  ambientSplatInterval: 0.95,
+  /** Idle time before automatic ink drops kick in. */
+  idleDelay: 1.2,
+
+  // ---- runtime toggles ---------------------------------------------------
+  paused: false,
+  showStats: true,
+  /** Let the watchdog drop quality when the frame rate collapses. */
+  adaptiveQuality: true,
+};
+
+/** Snapshot of the defaults so "Reset" can restore them exactly. */
+const DEFAULTS = Object.freeze({ ...config });
+
+/** Convenience accessor used by the solver and the UI. */
+function currentQuality() {
+  return QUALITY_LEVELS[Math.max(0, Math.min(QUALITY_LEVELS.length - 1, config.quality | 0))];
+}
+
+/** Restore every value to its shipped default (used by the Reset button). */
+function resetConfig() {
+  Object.assign(config, DEFAULTS);
+}
+
+// ---- src/glcore.js -------------------------------------------------
+/**
+ * Thin WebGL2 layer: context creation, shader/program compilation with real
+ * error reporting, render targets (single + ping-pong), and a reusable
+ * fullscreen-quad blitter.
+ *
+ * Every object created here is tracked by its owner so it can be deleted on
+ * resize / reset / context-loss without leaking GPU memory.
+ */
+
+/**
+ * Create the WebGL2 context and probe the extensions the solver needs.
+ * @returns {{gl: WebGL2RenderingContext, ext: object}|{error: string}}
+ */
+function createContext(canvas) {
+  const params = {
+    alpha: false,
+    depth: false,
+    stencil: false,
+    antialias: false,
+    premultipliedAlpha: false,
+    preserveDrawingBuffer: false,
+    powerPreference: 'high-performance',
+    desynchronized: true,
+    failIfMajorPerformanceCaveat: false,
+  };
+
+  const gl = canvas.getContext('webgl2', params);
+  if (!gl) {
+    return { error: 'This browser or device did not provide a WebGL2 context.' };
+  }
+
+  const ext = acquireExtensions(gl);
+  if (!ext.colorBufferFloat) {
+    return {
+      error: 'WebGL2 is available but floating point render targets '
+        + '(EXT_color_buffer_float) are not supported by this GPU driver.',
+    };
+  }
+
+  applyDefaultState(gl);
+  return { gl, ext };
+}
+
+/**
+ * Query the extensions the solver needs.
+ *
+ * This MUST be re-run after a context restore: enabled extensions are part of
+ * the context state, so a restored context has RGBA16F render targets disabled
+ * again and every framebuffer would come back INCOMPLETE_ATTACHMENT.
+ */
+function acquireExtensions(gl) {
+  return {
+    // Rendering *into* half-float textures is what the whole ping-pong
+    // pipeline depends on.
+    colorBufferFloat: gl.getExtension('EXT_color_buffer_float')
+      || gl.getExtension('EXT_color_buffer_half_float'),
+    // Only relevant for blending into 32F targets; the bloom chain is 16F.
+    floatBlend: gl.getExtension('EXT_float_blend'),
+    debugRendererInfo: gl.getExtension('WEBGL_debug_renderer_info'),
+  };
+}
+
+/** Reset the fixed-function state the renderer assumes. Also needed on restore. */
+function applyDefaultState(gl) {
+  gl.disable(gl.DEPTH_TEST);
+  gl.disable(gl.STENCIL_TEST);
+  gl.disable(gl.CULL_FACE);
+  gl.disable(gl.BLEND);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+}
+
+/** Compile one shader stage, throwing a readable error with the source line. */
+function compileShader(gl, type, source, label = 'shader') {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(shader) || '(no log)';
+    const numbered = source
+      .split('\n')
+      .map((line, i) => `${String(i + 1).padStart(3, ' ')}| ${line}`)
+      .join('\n');
+    gl.deleteShader(shader);
+    throw new Error(`Failed to compile ${label}:\n${log}\n\n${numbered}`);
+  }
+  return shader;
+}
+
+/**
+ * Link a program. `transformFeedbackVaryings` must be supplied *before*
+ * linking, which is why it is a parameter rather than a later call.
+ */
+function createProgram(gl, vertexSource, fragmentSource, options = {}) {
+  const { label = 'program', feedbackVaryings = null } = options;
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertexSource, `${label} (vertex)`);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource, `${label} (fragment)`);
+
+  const program = gl.createProgram();
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+
+  if (feedbackVaryings) {
+    gl.transformFeedbackVaryings(program, feedbackVaryings, gl.INTERLEAVED_ATTRIBS);
+  }
+
+  gl.linkProgram(program);
+  // Shader objects are reference-counted by the program; detach + delete now.
+  gl.detachShader(program, vs);
+  gl.detachShader(program, fs);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    const log = gl.getProgramInfoLog(program) || '(no log)';
+    gl.deleteProgram(program);
+    throw new Error(`Failed to link ${label}: ${log}`);
+  }
+  return program;
+}
+
+/** Program + cached uniform locations. Uniform lookups never happen per frame. */
+class Program {
+  constructor(gl, vertexSource, fragmentSource, options = {}) {
+    this.gl = gl;
+    this.label = options.label || 'program';
+    this.program = createProgram(gl, vertexSource, fragmentSource, options);
+    this.uniforms = Object.create(null);
+    this.attributes = Object.create(null);
+
+    const uniformCount = gl.getProgramParameter(this.program, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < uniformCount; i++) {
+      const info = gl.getActiveUniform(this.program, i);
+      if (!info) continue;
+      const name = info.name.replace(/\[0\]$/, '');
+      this.uniforms[name] = gl.getUniformLocation(this.program, info.name);
+    }
+
+    const attribCount = gl.getProgramParameter(this.program, gl.ACTIVE_ATTRIBUTES);
+    for (let i = 0; i < attribCount; i++) {
+      const info = gl.getActiveAttrib(this.program, i);
+      if (!info) continue;
+      this.attributes[info.name] = gl.getAttribLocation(this.program, info.name);
+    }
+  }
+
+  bind() {
+    this.gl.useProgram(this.program);
+    return this;
+  }
+
+  dispose() {
+    this.gl.deleteProgram(this.program);
+    this.program = null;
+  }
+}
+
+/**
+ * A single render target: texture + framebuffer + precomputed texel size.
+ * Framebuffer completeness is validated up front so failures surface early.
+ */
+class Framebuffer {
+  constructor(gl, width, height, internalFormat, format, type, filter) {
+    this.gl = gl;
+    this.width = width;
+    this.height = height;
+    this.internalFormat = internalFormat;
+    this.format = format;
+    this.type = type;
+    this.filter = filter;
+    this.texelSizeX = 1 / width;
+    this.texelSizeY = 1 / height;
+
+    this.texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    // CLAMP_TO_EDGE everywhere: wrapping is what produces hard rectangular
+    // seams when advection samples past the border.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, null);
+
+    this.fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.texture, 0);
+
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this.dispose();
+      throw new Error(`Framebuffer incomplete (${framebufferStatusName(gl, status)}) `
+        + `for ${width}x${height} target.`);
+    }
+
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /** Bind this target's texture to a texture unit and return the unit index. */
+  attach(unit) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    return unit;
+  }
+
+  clear(r = 0, g = 0, b = 0, a = 1) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.viewport(0, 0, this.width, this.height);
+    gl.clearColor(r, g, b, a);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  dispose() {
+    const gl = this.gl;
+    if (this.texture) { gl.deleteTexture(this.texture); this.texture = null; }
+    if (this.fbo) { gl.deleteFramebuffer(this.fbo); this.fbo = null; }
+  }
+}
+
+/** Two framebuffers with a swap(): the read/write pair every solver pass uses. */
+class DoubleFramebuffer {
+  constructor(gl, width, height, internalFormat, format, type, filter) {
+    this.gl = gl;
+    this.width = width;
+    this.height = height;
+    this.texelSizeX = 1 / width;
+    this.texelSizeY = 1 / height;
+    this.read = new Framebuffer(gl, width, height, internalFormat, format, type, filter);
+    this.write = new Framebuffer(gl, width, height, internalFormat, format, type, filter);
+  }
+
+  swap() {
+    const tmp = this.read;
+    this.read = this.write;
+    this.write = tmp;
+  }
+
+  clear(r = 0, g = 0, b = 0, a = 1) {
+    this.read.clear(r, g, b, a);
+    this.write.clear(r, g, b, a);
+  }
+
+  dispose() {
+    this.read.dispose();
+    this.write.dispose();
+  }
+}
+
+function framebufferStatusName(gl, status) {
+  switch (status) {
+    case gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT: return 'INCOMPLETE_ATTACHMENT';
+    case gl.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: return 'MISSING_ATTACHMENT';
+    case gl.FRAMEBUFFER_INCOMPLETE_DIMENSIONS: return 'INCOMPLETE_DIMENSIONS';
+    case gl.FRAMEBUFFER_UNSUPPORTED: return 'UNSUPPORTED';
+    case gl.FRAMEBUFFER_INCOMPLETE_MULTISAMPLE: return 'INCOMPLETE_MULTISAMPLE';
+    default: return `0x${status.toString(16)}`;
+  }
+}
+
+/**
+ * Reusable fullscreen-quad renderer. One VAO, one VBO, one IBO for the entire
+ * application — every fragment pass goes through `blit()`.
+ */
+class Blitter {
+  constructor(gl) {
+    this.gl = gl;
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+
+    this.vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, 1, 1, -1]), gl.STATIC_DRAW);
+
+    this.ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
+
+    // Location 0 is forced in every fullscreen vertex shader via `layout`.
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * Draw the quad into `target` (a Framebuffer, or null for the canvas).
+   * @param {Framebuffer|null} target
+   * @param {boolean} clear  clear the target to black first
+   */
+  blit(target, clear = false) {
+    const gl = this.gl;
+    if (target === null) {
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    } else {
+      gl.viewport(0, 0, target.width, target.height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    }
+    if (clear) {
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.bindVertexArray(this.vao);
+    gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    gl.bindVertexArray(null);
+  }
+
+  dispose() {
+    const gl = this.gl;
+    gl.deleteVertexArray(this.vao);
+    gl.deleteBuffer(this.vbo);
+    gl.deleteBuffer(this.ibo);
+  }
+}
+
+/**
+ * Grid size for a given "resolution" (the short axis), matched to the canvas
+ * aspect ratio so simulation cells stay square.
+ */
+function getResolution(gl, resolution) {
+  let aspect = gl.drawingBufferWidth / gl.drawingBufferHeight;
+  if (aspect < 1) aspect = 1 / aspect;
+
+  const min = Math.max(2, Math.round(resolution));
+  const max = Math.max(2, Math.round(resolution * aspect));
+
+  return gl.drawingBufferWidth > gl.drawingBufferHeight
+    ? { width: max, height: min }
+    : { width: min, height: max };
+}
+
+// ---- src/shaders/common.js -----------------------------------------
+/**
+ * Shared GLSL ES 3.00 preamble + the fullscreen vertex shaders.
+ *
+ * Shaders live in JS modules (rather than .glsl files fetched at runtime) so
+ * the project runs from any static server with no loader, no build step and no
+ * async shader compilation stalls on the first frame.
+ */
+
+const VERSION = '#version 300 es\n';
+
+const PRECISION =
+  'precision highp float;\n'
+  + 'precision highp sampler2D;\n';
+
+/** Standard fragment shader header: version, precision, single colour output. */
+const FRAG_HEAD = VERSION + PRECISION + 'layout(location = 0) out vec4 fragColor;\n';
+
+/** Standard vertex shader header. */
+const VERT_HEAD = VERSION + PRECISION;
+
+/**
+ * Fullscreen quad vertex shader that also emits the four neighbour UVs.
+ * Doing the neighbour offsets here (instead of in the fragment shader) keeps
+ * the Jacobi / divergence / curl passes free of dependent texture reads.
+ */
+const BASE_VERT = `${VERT_HEAD}
+layout(location = 0) in vec2 aPosition;
+
+uniform vec2 uTexelSize;
+
+out vec2 vUv;
+out vec2 vL;
+out vec2 vR;
+out vec2 vT;
+out vec2 vB;
+
+void main() {
+  vUv = aPosition * 0.5 + 0.5;
+  vL = vUv - vec2(uTexelSize.x, 0.0);
+  vR = vUv + vec2(uTexelSize.x, 0.0);
+  vT = vUv + vec2(0.0, uTexelSize.y);
+  vB = vUv - vec2(0.0, uTexelSize.y);
+  gl_Position = vec4(aPosition, 0.0, 1.0);
+}
+`;
+
+/** Minimal fullscreen vertex shader for passes that only need the centre UV. */
+const SIMPLE_VERT = `${VERT_HEAD}
+layout(location = 0) in vec2 aPosition;
+
+out vec2 vUv;
+
+void main() {
+  vUv = aPosition * 0.5 + 0.5;
+  gl_Position = vec4(aPosition, 0.0, 1.0);
+}
+`;
+
+/** Cheap hash helpers reused by the dither and the particle respawn logic. */
+const HASH_GLSL = `
+float hash11(float p) {
+  p = fract(p * 0.1031);
+  p *= p + 33.33;
+  p *= p + p;
+  return fract(p);
+}
+
+vec2 hash21(float p) {
+  vec3 p3 = fract(vec3(p) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+`;
+
+// ---- src/shaders/fluid.js ------------------------------------------
+/**
+ * Fragment shaders for the fluid solver.
+ *
+ * The solver is a standard Stam-style semi-Lagrangian scheme executed entirely
+ * on the GPU, one fragment pass per operator:
+ *
+ *   curl -> vorticity confinement -> divergence -> pressure (Jacobi) ->
+ *   gradient subtract -> advect velocity -> advect dye
+ *
+ * Velocity is stored in "simulation texels per second", which is why every
+ * advection step multiplies by the velocity grid's texel size.
+ */
+
+
+/** Copy a texture, optionally scaled. Used for resize-preserving blits. */
+const COPY_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+uniform sampler2D uTexture;
+uniform float uScale;
+
+void main() {
+  fragColor = texture(uTexture, vUv) * uScale;
+}
+`;
+
+/**
+ * Gaussian "splat": adds a soft blob of colour/force at uPoint.
+ * Used for velocity (RG), ink (RGB) and the ripple height field (R).
+ * The exponential falloff is what keeps splats from showing quad edges.
+ */
+const SPLAT_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+uniform sampler2D uTarget;
+uniform vec2 uPoint;
+uniform vec3 uColor;
+uniform float uRadius;
+uniform float uAspectRatio;
+
+void main() {
+  vec2 p = vUv - uPoint;
+  p.x *= uAspectRatio;                       // circular splats on any aspect
+  vec3 splat = exp(-dot(p, p) / uRadius) * uColor;
+  vec3 base = texture(uTarget, vUv).xyz;
+  fragColor = vec4(base + splat, 1.0);
+}
+`;
+
+/**
+ * Semi-Lagrangian advection: trace the velocity field backwards and resample.
+ * `uDissipation` is expressed per second so the look is frame-rate independent.
+ */
+const ADVECTION_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+uniform sampler2D uVelocity;
+uniform sampler2D uSource;
+uniform vec2 uTexelSize;      // velocity grid texel size
+uniform float uDt;
+uniform float uDissipation;
+
+void main() {
+  vec2 coord = vUv - uDt * texture(uVelocity, vUv).xy * uTexelSize;
+  vec4 result = texture(uSource, coord);
+  float decay = 1.0 + uDissipation * uDt;
+  fragColor = result / decay;
+}
+`;
+
+/** Discrete divergence of the velocity field, with free-slip walls. */
+const DIVERGENCE_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+in vec2 vL;
+in vec2 vR;
+in vec2 vT;
+in vec2 vB;
+uniform sampler2D uVelocity;
+
+void main() {
+  float L = texture(uVelocity, vL).x;
+  float R = texture(uVelocity, vR).x;
+  float T = texture(uVelocity, vT).y;
+  float B = texture(uVelocity, vB).y;
+
+  // Reflect the centre sample at the borders so no flow leaves the domain.
+  vec2 C = texture(uVelocity, vUv).xy;
+  if (vL.x < 0.0)  { L = -C.x; }
+  if (vR.x > 1.0)  { R = -C.x; }
+  if (vT.y > 1.0)  { T = -C.y; }
+  if (vB.y < 0.0)  { B = -C.y; }
+
+  fragColor = vec4(0.5 * (R - L + T - B), 0.0, 0.0, 1.0);
+}
+`;
+
+/** Curl (z component of vorticity) of the 2D velocity field. */
+const CURL_FRAG = `${FRAG_HEAD}
+in vec2 vL;
+in vec2 vR;
+in vec2 vT;
+in vec2 vB;
+uniform sampler2D uVelocity;
+
+void main() {
+  float L = texture(uVelocity, vL).y;
+  float R = texture(uVelocity, vR).y;
+  float T = texture(uVelocity, vT).x;
+  float B = texture(uVelocity, vB).x;
+  fragColor = vec4(0.5 * (R - L - T + B), 0.0, 0.0, 1.0);
+}
+`;
+
+/**
+ * Vorticity confinement: push velocity back along the gradient of |curl| so
+ * the small eddies numerical diffusion eats are re-injected.
+ */
+const VORTICITY_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+in vec2 vL;
+in vec2 vR;
+in vec2 vT;
+in vec2 vB;
+uniform sampler2D uVelocity;
+uniform sampler2D uCurl;
+uniform float uCurlStrength;
+uniform float uDt;
+
+void main() {
+  float L = texture(uCurl, vL).x;
+  float R = texture(uCurl, vR).x;
+  float T = texture(uCurl, vT).x;
+  float B = texture(uCurl, vB).x;
+  float C = texture(uCurl, vUv).x;
+
+  vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
+  force /= length(force) + 0.0001;
+  force *= uCurlStrength * C;
+  force.y *= -1.0;
+
+  vec2 velocity = texture(uVelocity, vUv).xy;
+  velocity += force * uDt;
+  // Hard clamp: a runaway cell here is what makes fast pointer strokes explode.
+  velocity = clamp(velocity, -1000.0, 1000.0);
+  fragColor = vec4(velocity, 0.0, 1.0);
+}
+`;
+
+/** One Jacobi iteration of the pressure Poisson equation. */
+const PRESSURE_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+in vec2 vL;
+in vec2 vR;
+in vec2 vT;
+in vec2 vB;
+uniform sampler2D uPressure;
+uniform sampler2D uDivergence;
+
+void main() {
+  float L = texture(uPressure, vL).x;
+  float R = texture(uPressure, vR).x;
+  float T = texture(uPressure, vT).x;
+  float B = texture(uPressure, vB).x;
+  float divergence = texture(uDivergence, vUv).x;
+  fragColor = vec4((L + R + B + T - divergence) * 0.25, 0.0, 0.0, 1.0);
+}
+`;
+
+/** Project the velocity field back onto its divergence-free part. */
+const GRADIENT_SUBTRACT_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+in vec2 vL;
+in vec2 vR;
+in vec2 vT;
+in vec2 vB;
+uniform sampler2D uPressure;
+uniform sampler2D uVelocity;
+
+void main() {
+  float L = texture(uPressure, vL).x;
+  float R = texture(uPressure, vR).x;
+  float T = texture(uPressure, vT).x;
+  float B = texture(uPressure, vB).x;
+  vec2 velocity = texture(uVelocity, vUv).xy;
+  velocity -= vec2(R - L, T - B);
+  fragColor = vec4(velocity, 0.0, 1.0);
+}
+`;
+
+/**
+ * Ambient motion. A divergence-free curl-noise field derived analytically from
+ * a scalar stream function, so it stirs the fluid without fighting the pressure
+ * solver. This is what keeps the simulation alive with no pointer input.
+ */
+const AMBIENT_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+uniform sampler2D uVelocity;
+uniform float uTime;
+uniform float uStrength;
+uniform float uDt;
+uniform float uAspectRatio;
+
+// Scalar stream function; velocity = perpendicular gradient => divergence free.
+float streamFunction(vec2 p, float t) {
+  float s = 0.0;
+  s += 1.00 * sin(p.x * 3.10 + t * 0.31) * cos(p.y * 2.70 - t * 0.27);
+  s += 0.52 * sin(p.x * 6.30 - t * 0.47) * cos(p.y * 5.10 + t * 0.39);
+  s += 0.26 * sin(p.x * 11.7 + t * 0.68) * cos(p.y * 9.40 - t * 0.55);
+  return s;
+}
+
+void main() {
+  vec2 p = vec2(vUv.x * uAspectRatio, vUv.y);
+  const float eps = 0.0035;
+
+  float dSdy = streamFunction(p + vec2(0.0, eps), uTime)
+             - streamFunction(p - vec2(0.0, eps), uTime);
+  float dSdx = streamFunction(p + vec2(eps, 0.0), uTime)
+             - streamFunction(p - vec2(eps, 0.0), uTime);
+
+  vec2 force = vec2(dSdy, -dSdx) / (2.0 * eps);
+
+  // Taper towards the walls so ambient flow never piles up in a corner.
+  vec2 edge = smoothstep(0.0, 0.12, vUv) * smoothstep(0.0, 0.12, 1.0 - vUv);
+  force *= edge.x * edge.y;
+
+  vec2 velocity = texture(uVelocity, vUv).xy;
+  velocity += force * uStrength * uDt;
+  fragColor = vec4(velocity, 0.0, 1.0);
+}
+`;
+
+/**
+ * Ripple height field — an explicit finite-difference wave equation.
+ *   h(t+1) = 2h(t) - h(t-1) + c^2 * laplacian(h),  then damped.
+ * R holds the current height, G holds the previous height (needed for the
+ * second time derivative), so one RG16F ping-pong target is enough.
+ */
+const RIPPLE_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+in vec2 vL;
+in vec2 vR;
+in vec2 vT;
+in vec2 vB;
+uniform sampler2D uHeight;
+uniform float uSpeed;     // c^2, must stay <= 0.5 for explicit stability
+uniform float uDamping;
+
+void main() {
+  float h = texture(uHeight, vUv).r;
+  float hPrev = texture(uHeight, vUv).g;
+
+  float l = texture(uHeight, vL).r;
+  float r = texture(uHeight, vR).r;
+  float t = texture(uHeight, vT).r;
+  float b = texture(uHeight, vB).r;
+
+  float laplacian = (l + r + t + b) - 4.0 * h;
+  float next = 2.0 * h - hPrev + laplacian * uSpeed;
+  next *= uDamping;
+
+  // Kill denormal drift so an idle field settles to exactly flat water.
+  next = abs(next) < 1e-6 ? 0.0 : clamp(next, -4.0, 4.0);
+
+  fragColor = vec4(next, h, 0.0, 1.0);
+}
+`;
+
+/**
+ * Final composite: refract the ink through the water surface, add a specular
+ * sheen and a Fresnel rim from the height-field normal, blend in bloom, tone
+ * map, and dither to keep large soft gradients free of banding.
+ */
+const DISPLAY_FRAG = `${FRAG_HEAD}
+${HASH_GLSL}
+in vec2 vUv;
+uniform sampler2D uDye;
+uniform sampler2D uRipple;
+uniform sampler2D uBloom;
+uniform vec2 uRippleTexel;
+uniform float uRefraction;
+uniform float uSpecular;
+uniform float uBloomIntensity;
+uniform float uExposure;
+uniform float uUseBloom;
+
+void main() {
+  // Height gradient -> surface normal.
+  float hL = texture(uRipple, vUv - vec2(uRippleTexel.x, 0.0)).r;
+  float hR = texture(uRipple, vUv + vec2(uRippleTexel.x, 0.0)).r;
+  float hT = texture(uRipple, vUv + vec2(0.0, uRippleTexel.y)).r;
+  float hB = texture(uRipple, vUv - vec2(0.0, uRippleTexel.y)).r;
+  vec2 grad = vec2(hR - hL, hT - hB);
+
+  // The ink is "under" the water: bend the lookup by the surface slope.
+  vec2 uv = clamp(vUv + grad * uRefraction, 0.0, 1.0);
+  vec3 color = texture(uDye, uv).rgb;
+
+  // A gentle normal scale and a wide specular lobe: a tight lobe on a steep
+  // wave front reads as white scratches rather than as light on water.
+  vec3 normal = normalize(vec3(-grad * 14.0, 1.0));
+  vec3 lightDir = normalize(vec3(0.38, 0.55, 0.74));
+
+  float spec = pow(max(dot(normal, lightDir), 0.0), 22.0) * uSpecular * 0.7;
+  float fresnel = pow(1.0 - normal.z, 3.0) * 0.5 * uSpecular;
+
+  color += texture(uBloom, vUv).rgb * uBloomIntensity * uUseBloom;
+  color += vec3(spec) * vec3(0.85, 0.93, 1.0);
+  color += vec3(0.10, 0.28, 0.55) * fresnel;
+
+  // Filmic-ish exposure tone map keeps highlights from clipping to white.
+  color = vec3(1.0) - exp(-color * uExposure);
+  color = pow(color, vec3(0.92));
+
+  // 1/255 triangular dither: removes banding in the dark falloff.
+  float dither = (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
+  fragColor = vec4(color + dither, 1.0);
+}
+`;
+
+// ---- src/shaders/bloom.js ------------------------------------------
+/**
+ * Bloom passes.
+ *
+ * Classic mip-chain bloom:
+ *   prefilter (soft-knee threshold)  ->  N downsample blurs  ->
+ *   N additive upsample blurs        ->  chain[0] sampled by the display pass
+ *
+ * Each blur is a 4-tap box using the neighbour UVs the base vertex shader
+ * already emits, which is why `uTexelSize` is re-uploaded per mip level.
+ */
+
+
+/**
+ * Soft-knee brightness threshold. `uCurve` packs
+ * (threshold - knee, 2*knee, 0.25/knee) so the shader stays branch free.
+ */
+const BLOOM_PREFILTER_FRAG = `${FRAG_HEAD}
+in vec2 vUv;
+uniform sampler2D uTexture;
+uniform vec3 uCurve;
+uniform float uThreshold;
+
+void main() {
+  vec3 color = texture(uTexture, vUv).rgb;
+  float brightness = max(color.r, max(color.g, color.b));
+
+  float soft = clamp(brightness - uCurve.x, 0.0, uCurve.y);
+  soft = uCurve.z * soft * soft;
+
+  float contribution = max(soft, brightness - uThreshold) / max(brightness, 0.0001);
+  fragColor = vec4(color * contribution, 1.0);
+}
+`;
+
+/** 4-tap box blur; doubles as the down- and up-sample filter. */
+const BLOOM_BLUR_FRAG = `${FRAG_HEAD}
+in vec2 vL;
+in vec2 vR;
+in vec2 vT;
+in vec2 vB;
+uniform sampler2D uTexture;
+
+void main() {
+  vec3 sum = texture(uTexture, vL).rgb
+           + texture(uTexture, vR).rgb
+           + texture(uTexture, vT).rgb
+           + texture(uTexture, vB).rgb;
+  fragColor = vec4(sum * 0.25, 1.0);
+}
+`;
+
+// ---- src/fluid.js --------------------------------------------------
+/**
+ * GPU fluid solver + compositor.
+ *
+ * ---------------------------------------------------------------------------
+ * Framebuffer workflow
+ * ---------------------------------------------------------------------------
+ * Every field lives in a texture. Passes never read and write the same texture:
+ * they read `read`, render into `write`, then `swap()` (ping-pong). Scratch
+ * fields that are fully rewritten each pass (divergence, curl) are single
+ * buffers.
+ *
+ *   velocity   RG16F    ping-pong   simulation grid   (texels/second)
+ *   dye        RGBA16F  ping-pong   ink grid          (linear colour)
+ *   pressure   R16F     ping-pong   simulation grid
+ *   divergence R16F     single      simulation grid
+ *   curl       R16F     single      simulation grid
+ *   ripple     RG16F    ping-pong   fixed 256 grid    (height, prevHeight)
+ *   bloom[]    RGBA16F  single      mip chain from the ink grid
+ *
+ * ---------------------------------------------------------------------------
+ * Per-frame pass order
+ * ---------------------------------------------------------------------------
+ *   splats (pointer / ambient)
+ *   ambient curl-noise force
+ *   curl -> vorticity confinement
+ *   divergence -> pressure decay -> Jacobi xN -> gradient subtract
+ *   advect velocity -> advect dye
+ *   ripple wave steps
+ *   bloom chain -> display composite
+ */
+
+
+/** The ripple grid is resolution-independent so wave speed never changes. */
+const RIPPLE_RESOLUTION = 256;
+/** Wave steps per frame — raises propagation speed without hurting stability. */
+const RIPPLE_SUBSTEPS = 3;
+/** Bloom mip chain never goes below this many texels on the short axis. */
+const BLOOM_MIN_SIZE = 6;
+
+class FluidSimulation {
+  /**
+   * @param {WebGL2RenderingContext} gl
+   * @param {object} ext        extensions from createContext
+   * @param {import('./glcore.js').Blitter} blitter
+   * @param {object} config     the shared mutable config object
+   */
+  constructor(gl, ext, blitter, config) {
+    this.gl = gl;
+    this.ext = ext;
+    this.blit = blitter;
+    this.config = config;
+
+    this.velocity = null;
+    this.dye = null;
+    this.pressure = null;
+    this.divergence = null;
+    this.curl = null;
+    this.ripple = null;
+    this.bloomChain = [];
+
+    this.simWidth = 0;
+    this.simHeight = 0;
+    this.dyeWidth = 0;
+    this.dyeHeight = 0;
+
+    this.time = 0;
+
+    this.#createPrograms();
+    this.#createBlackTexture();
+    this.resize();
+  }
+
+  // ---------------------------------------------------------------- setup
+
+  #createPrograms() {
+    const gl = this.gl;
+    const mk = (vert, frag, label) => new Program(gl, vert, frag, { label });
+
+    this.programs = {
+      copy: mk(SIMPLE_VERT, COPY_FRAG, 'copy'),
+      splat: mk(SIMPLE_VERT, SPLAT_FRAG, 'splat'),
+      advection: mk(SIMPLE_VERT, ADVECTION_FRAG, 'advection'),
+      divergence: mk(BASE_VERT, DIVERGENCE_FRAG, 'divergence'),
+      curl: mk(BASE_VERT, CURL_FRAG, 'curl'),
+      vorticity: mk(BASE_VERT, VORTICITY_FRAG, 'vorticity'),
+      pressure: mk(BASE_VERT, PRESSURE_FRAG, 'pressure'),
+      gradientSubtract: mk(BASE_VERT, GRADIENT_SUBTRACT_FRAG, 'gradientSubtract'),
+      ambient: mk(SIMPLE_VERT, AMBIENT_FRAG, 'ambient'),
+      ripple: mk(BASE_VERT, RIPPLE_FRAG, 'ripple'),
+      bloomPrefilter: mk(SIMPLE_VERT, BLOOM_PREFILTER_FRAG, 'bloomPrefilter'),
+      bloomBlur: mk(BASE_VERT, BLOOM_BLUR_FRAG, 'bloomBlur'),
+      display: mk(SIMPLE_VERT, DISPLAY_FRAG, 'display'),
+    };
+  }
+
+  /** 1x1 black texture used as the bloom input when bloom is switched off. */
+  #createBlackTexture() {
+    const gl = this.gl;
+    this.blackTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.blackTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA,
+      gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+  }
+
+  /**
+   * (Re)allocate every render target for the current canvas size and quality.
+   * Existing velocity/ink content is resampled into the new targets so a window
+   * resize or a quality change does not wipe the picture.
+   */
+  resize() {
+    const gl = this.gl;
+    const quality = currentQuality();
+
+    const sim = getResolution(gl, quality.sim);
+    const dye = getResolution(gl, quality.dye);
+    const ripple = getResolution(gl, RIPPLE_RESOLUTION);
+
+    const RGBA16F = { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT };
+    const RG16F = { internal: gl.RG16F, format: gl.RG, type: gl.HALF_FLOAT };
+    const R16F = { internal: gl.R16F, format: gl.RED, type: gl.HALF_FLOAT };
+
+    this.simWidth = sim.width;
+    this.simHeight = sim.height;
+    this.dyeWidth = dye.width;
+    this.dyeHeight = dye.height;
+
+    this.velocity = this.#resizeDouble(this.velocity, sim.width, sim.height, RG16F, gl.LINEAR);
+    this.dye = this.#resizeDouble(this.dye, dye.width, dye.height, RGBA16F, gl.LINEAR);
+    this.ripple = this.#resizeDouble(this.ripple, ripple.width, ripple.height, RG16F, gl.LINEAR);
+
+    // Scratch fields are regenerated from scratch every frame: just realloc.
+    if (this.pressure) this.pressure.dispose();
+    if (this.divergence) this.divergence.dispose();
+    if (this.curl) this.curl.dispose();
+
+    this.pressure = new DoubleFramebuffer(gl, sim.width, sim.height,
+      R16F.internal, R16F.format, R16F.type, gl.NEAREST);
+    this.divergence = new Framebuffer(gl, sim.width, sim.height,
+      R16F.internal, R16F.format, R16F.type, gl.NEAREST);
+    this.curl = new Framebuffer(gl, sim.width, sim.height,
+      R16F.internal, R16F.format, R16F.type, gl.NEAREST);
+
+    this.#buildBloomChain(dye.width, dye.height, quality.bloomIterations, RGBA16F);
+  }
+
+  /** Reallocate a ping-pong target, resampling the old contents into it. */
+  #resizeDouble(existing, width, height, fmt, filter) {
+    const gl = this.gl;
+    if (existing && existing.width === width && existing.height === height) {
+      return existing;
+    }
+
+    const next = new DoubleFramebuffer(gl, width, height,
+      fmt.internal, fmt.format, fmt.type, filter);
+
+    if (existing) {
+      // Blit the old field into the new one before releasing it.
+      const copy = this.programs.copy.bind();
+      gl.uniform1f(copy.uniforms.uScale, 1);
+      gl.uniform1i(copy.uniforms.uTexture, existing.read.attach(0));
+      this.blit.blit(next.read);
+      existing.dispose();
+    }
+    return next;
+  }
+
+  /** Build the bloom mip chain (half res, quarter res, ...). */
+  #buildBloomChain(baseWidth, baseHeight, iterations, fmt) {
+    const gl = this.gl;
+    for (const fb of this.bloomChain) fb.dispose();
+    this.bloomChain.length = 0;
+
+    let width = baseWidth >> 1;
+    let height = baseHeight >> 1;
+
+    for (let i = 0; i < iterations; i++) {
+      if (width < BLOOM_MIN_SIZE || height < BLOOM_MIN_SIZE) break;
+      this.bloomChain.push(new Framebuffer(gl, width, height,
+        fmt.internal, fmt.format, fmt.type, gl.LINEAR));
+      width = Math.max(1, width >> 1);
+      height = Math.max(1, height >> 1);
+    }
+  }
+
+  /** Aspect ratio of the drawing buffer (>= used for circular splats). */
+  get aspectRatio() {
+    return this.gl.drawingBufferWidth / this.gl.drawingBufferHeight;
+  }
+
+  // ----------------------------------------------------------------- input
+
+  /**
+   * Inject momentum, ink and a surface ripple at one point.
+   * @param {number} x  0..1, left to right
+   * @param {number} y  0..1, bottom to top (GL orientation)
+   * @param {number} dx horizontal impulse
+   * @param {number} dy vertical impulse
+   * @param {{r:number,g:number,b:number}} color
+   * @param {number} rippleAmount  height-field amplitude (0 disables)
+   */
+  splat(x, y, dx, dy, color, rippleAmount = 0) {
+    const gl = this.gl;
+    const cfg = this.config;
+    const splat = this.programs.splat.bind();
+    const aspect = this.aspectRatio;
+
+    gl.uniform1f(splat.uniforms.uAspectRatio, aspect);
+    gl.uniform2f(splat.uniforms.uPoint, x, y);
+
+    // --- velocity -------------------------------------------------------
+    gl.uniform1i(splat.uniforms.uTarget, this.velocity.read.attach(0));
+    gl.uniform1f(splat.uniforms.uRadius, this.#correctRadius(cfg.splatRadius / 100));
+    gl.uniform3f(splat.uniforms.uColor, dx, dy, 0);
+    this.blit.blit(this.velocity.write);
+    this.velocity.swap();
+
+    // --- ink ------------------------------------------------------------
+    gl.uniform1i(splat.uniforms.uTarget, this.dye.read.attach(0));
+    gl.uniform1f(splat.uniforms.uRadius, this.#correctRadius(cfg.splatRadius / 100));
+    gl.uniform3f(splat.uniforms.uColor, color.r, color.g, color.b);
+    this.blit.blit(this.dye.write);
+    this.dye.swap();
+
+    // --- ripple ---------------------------------------------------------
+    if (rippleAmount !== 0) {
+      // A tighter radius makes the wave front crisp instead of a soft dome.
+      gl.uniform1i(splat.uniforms.uTarget, this.ripple.read.attach(0));
+      gl.uniform1f(splat.uniforms.uRadius, this.#correctRadius(cfg.splatRadius / 380));
+      gl.uniform3f(splat.uniforms.uColor, rippleAmount, 0, 0);
+      this.blit.blit(this.ripple.write);
+      this.ripple.swap();
+    }
+  }
+
+  #correctRadius(radius) {
+    const aspect = this.aspectRatio;
+    return aspect > 1 ? radius * aspect : radius;
+  }
+
+  // ------------------------------------------------------------------ step
+
+  /** Advance the whole simulation by `dt` seconds. */
+  step(dt) {
+    const gl = this.gl;
+    const cfg = this.config;
+    const quality = currentQuality();
+
+    this.time += dt;
+    gl.disable(gl.BLEND);
+
+    this.#ambient(dt);
+    this.#vorticity(dt);
+    this.#project(quality.pressureIterations);
+    this.#advect(dt);
+    this.#ripples();
+  }
+
+  /** Divergence-free ambient stirring so the fluid never goes fully static. */
+  #ambient(dt) {
+    if (this.config.ambientForce <= 0) return;
+    const gl = this.gl;
+    const p = this.programs.ambient.bind();
+    gl.uniform1i(p.uniforms.uVelocity, this.velocity.read.attach(0));
+    gl.uniform1f(p.uniforms.uTime, this.time);
+    gl.uniform1f(p.uniforms.uStrength, this.config.ambientForce * 12);
+    gl.uniform1f(p.uniforms.uDt, dt);
+    gl.uniform1f(p.uniforms.uAspectRatio, this.aspectRatio);
+    this.blit.blit(this.velocity.write);
+    this.velocity.swap();
+  }
+
+  /** Curl pass followed by the vorticity confinement force. */
+  #vorticity(dt) {
+    const gl = this.gl;
+
+    const curlProgram = this.programs.curl.bind();
+    gl.uniform2f(curlProgram.uniforms.uTexelSize,
+      this.velocity.texelSizeX, this.velocity.texelSizeY);
+    gl.uniform1i(curlProgram.uniforms.uVelocity, this.velocity.read.attach(0));
+    this.blit.blit(this.curl);
+
+    if (this.config.vorticity <= 0) return;
+
+    const vort = this.programs.vorticity.bind();
+    gl.uniform2f(vort.uniforms.uTexelSize,
+      this.velocity.texelSizeX, this.velocity.texelSizeY);
+    gl.uniform1i(vort.uniforms.uVelocity, this.velocity.read.attach(0));
+    gl.uniform1i(vort.uniforms.uCurl, this.curl.attach(1));
+    gl.uniform1f(vort.uniforms.uCurlStrength, this.config.vorticity);
+    gl.uniform1f(vort.uniforms.uDt, dt);
+    this.blit.blit(this.velocity.write);
+    this.velocity.swap();
+  }
+
+  /** Divergence removal: solve for pressure, then subtract its gradient. */
+  #project(iterations) {
+    const gl = this.gl;
+
+    const div = this.programs.divergence.bind();
+    gl.uniform2f(div.uniforms.uTexelSize,
+      this.velocity.texelSizeX, this.velocity.texelSizeY);
+    gl.uniform1i(div.uniforms.uVelocity, this.velocity.read.attach(0));
+    this.blit.blit(this.divergence);
+
+    // Reuse last frame's pressure (scaled down) as the initial guess: the
+    // Jacobi solver converges far faster than starting from zero.
+    const copy = this.programs.copy.bind();
+    gl.uniform1f(copy.uniforms.uScale, this.config.pressureDissipation);
+    gl.uniform1i(copy.uniforms.uTexture, this.pressure.read.attach(0));
+    this.blit.blit(this.pressure.write);
+    this.pressure.swap();
+
+    const jacobi = this.programs.pressure.bind();
+    gl.uniform2f(jacobi.uniforms.uTexelSize,
+      this.velocity.texelSizeX, this.velocity.texelSizeY);
+    gl.uniform1i(jacobi.uniforms.uDivergence, this.divergence.attach(0));
+    for (let i = 0; i < iterations; i++) {
+      gl.uniform1i(jacobi.uniforms.uPressure, this.pressure.read.attach(1));
+      this.blit.blit(this.pressure.write);
+      this.pressure.swap();
+    }
+
+    const grad = this.programs.gradientSubtract.bind();
+    gl.uniform2f(grad.uniforms.uTexelSize,
+      this.velocity.texelSizeX, this.velocity.texelSizeY);
+    gl.uniform1i(grad.uniforms.uPressure, this.pressure.read.attach(0));
+    gl.uniform1i(grad.uniforms.uVelocity, this.velocity.read.attach(1));
+    this.blit.blit(this.velocity.write);
+    this.velocity.swap();
+  }
+
+  /** Advect velocity by itself, then advect the ink by the new velocity. */
+  #advect(dt) {
+    const gl = this.gl;
+    const advect = this.programs.advection.bind();
+
+    // Velocity is expressed in velocity-grid texels, so both advections use
+    // the *velocity* grid texel size regardless of the ink resolution.
+    gl.uniform2f(advect.uniforms.uTexelSize,
+      this.velocity.texelSizeX, this.velocity.texelSizeY);
+    gl.uniform1f(advect.uniforms.uDt, dt);
+
+    const velocityId = this.velocity.read.attach(0);
+    gl.uniform1i(advect.uniforms.uVelocity, velocityId);
+    gl.uniform1i(advect.uniforms.uSource, velocityId);
+    gl.uniform1f(advect.uniforms.uDissipation, this.config.viscosity);
+    this.blit.blit(this.velocity.write);
+    this.velocity.swap();
+
+    gl.uniform1i(advect.uniforms.uVelocity, this.velocity.read.attach(0));
+    gl.uniform1i(advect.uniforms.uSource, this.dye.read.attach(1));
+    gl.uniform1f(advect.uniforms.uDissipation, this.config.dyeDissipation);
+    this.blit.blit(this.dye.write);
+    this.dye.swap();
+  }
+
+  /** Explicit wave-equation steps for the surface height field. */
+  #ripples() {
+    const gl = this.gl;
+    const p = this.programs.ripple.bind();
+    gl.uniform2f(p.uniforms.uTexelSize, this.ripple.texelSizeX, this.ripple.texelSizeY);
+    gl.uniform1f(p.uniforms.uSpeed, Math.min(this.config.rippleSpeed, 0.49));
+    gl.uniform1f(p.uniforms.uDamping, this.config.rippleDamping);
+
+    for (let i = 0; i < RIPPLE_SUBSTEPS; i++) {
+      gl.uniform1i(p.uniforms.uHeight, this.ripple.read.attach(0));
+      this.blit.blit(this.ripple.write);
+      this.ripple.swap();
+    }
+  }
+
+  // --------------------------------------------------------------- display
+
+  /** Bloom prefilter + downsample/upsample chain. Result lands in chain[0]. */
+  #applyBloom() {
+    const gl = this.gl;
+    const cfg = this.config;
+    const chain = this.bloomChain;
+    if (chain.length < 2) return false;
+
+    const knee = Math.max(cfg.bloomThreshold * cfg.bloomSoftKnee, 0.0001);
+    const pre = this.programs.bloomPrefilter.bind();
+    gl.uniform3f(pre.uniforms.uCurve,
+      cfg.bloomThreshold - knee, knee * 2, 0.25 / knee);
+    gl.uniform1f(pre.uniforms.uThreshold, cfg.bloomThreshold);
+    gl.uniform1i(pre.uniforms.uTexture, this.dye.read.attach(0));
+    this.blit.blit(chain[0]);
+
+    const blur = this.programs.bloomBlur.bind();
+
+    // Downsample: each level blurs the level above it.
+    for (let i = 1; i < chain.length; i++) {
+      const source = chain[i - 1];
+      gl.uniform2f(blur.uniforms.uTexelSize, source.texelSizeX, source.texelSizeY);
+      gl.uniform1i(blur.uniforms.uTexture, source.attach(0));
+      this.blit.blit(chain[i]);
+    }
+
+    // Upsample, adding each level back into the one above it.
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.enable(gl.BLEND);
+    for (let i = chain.length - 2; i >= 0; i--) {
+      const source = chain[i + 1];
+      gl.uniform2f(blur.uniforms.uTexelSize, source.texelSizeX, source.texelSizeY);
+      gl.uniform1i(blur.uniforms.uTexture, source.attach(0));
+      this.blit.blit(chain[i]);
+    }
+    gl.disable(gl.BLEND);
+    return true;
+  }
+
+  /** Composite the frame into the default framebuffer. */
+  render() {
+    const gl = this.gl;
+    const cfg = this.config;
+
+    const bloomReady = cfg.bloom ? this.#applyBloom() : false;
+
+    const display = this.programs.display.bind();
+    gl.uniform1i(display.uniforms.uDye, this.dye.read.attach(0));
+    gl.uniform1i(display.uniforms.uRipple, this.ripple.read.attach(1));
+
+    if (bloomReady) {
+      gl.uniform1i(display.uniforms.uBloom, this.bloomChain[0].attach(2));
+      gl.uniform1f(display.uniforms.uUseBloom, 1);
+    } else {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.blackTexture);
+      gl.uniform1i(display.uniforms.uBloom, 2);
+      gl.uniform1f(display.uniforms.uUseBloom, 0);
+    }
+
+    gl.uniform2f(display.uniforms.uRippleTexel,
+      this.ripple.texelSizeX, this.ripple.texelSizeY);
+    // Slider is 0..1; the internal scale keeps refraction in a plausible range.
+    gl.uniform1f(display.uniforms.uRefraction, cfg.refraction * 0.35);
+    gl.uniform1f(display.uniforms.uSpecular, cfg.specular);
+    gl.uniform1f(display.uniforms.uBloomIntensity, cfg.bloomIntensity);
+    gl.uniform1f(display.uniforms.uExposure, cfg.exposure);
+
+    this.blit.blit(null);
+  }
+
+  /** Wipe every field back to a still, empty tank. */
+  clear() {
+    this.velocity.clear();
+    this.dye.clear();
+    this.pressure.clear();
+    this.divergence.clear();
+    this.curl.clear();
+    this.ripple.clear();
+    for (const fb of this.bloomChain) fb.clear();
+    this.time = 0;
+  }
+
+  dispose() {
+    const gl = this.gl;
+    this.velocity?.dispose();
+    this.dye?.dispose();
+    this.pressure?.dispose();
+    this.divergence?.dispose();
+    this.curl?.dispose();
+    this.ripple?.dispose();
+    for (const fb of this.bloomChain) fb.dispose();
+    this.bloomChain.length = 0;
+    for (const key of Object.keys(this.programs)) this.programs[key].dispose();
+    if (this.blackTexture) gl.deleteTexture(this.blackTexture);
+    this.blackTexture = null;
+  }
+}
+
+// ---- src/shaders/particles.js --------------------------------------
+/**
+ * GPU particle shaders.
+ *
+ * Particles never touch the CPU after their initial upload. Each frame:
+ *   1. UPDATE_VERT runs with RASTERIZER_DISCARD + transform feedback, reading
+ *      buffer A and writing the integrated state into buffer B.
+ *   2. RENDER_VERT draws the freshly written buffer as GL_POINTS, sampling the
+ *      ink texture in the vertex shader so particles inherit the local colour.
+ *
+ * Interleaved vertex layout (stride 24 bytes / 6 floats):
+ *   aPosition : vec2  normalised simulation-space position
+ *   aData     : vec4  (age, lifespan, sizeSeed, idSeed)
+ */
+
+
+/** Transform-feedback update stage: advect by the fluid velocity, age, respawn. */
+const PARTICLE_UPDATE_VERT = `${VERT_HEAD}
+${HASH_GLSL}
+layout(location = 0) in vec2 aPosition;
+layout(location = 1) in vec4 aData;
+
+uniform sampler2D uVelocity;
+uniform vec2 uTexelSize;   // velocity grid texel size (velocity is in texels/s)
+uniform float uDt;
+uniform float uSpeed;
+uniform float uTime;
+uniform float uLifeMin;
+uniform float uLifeSpan;   // lifeMax - lifeMin
+
+out vec2 vPosition;
+out vec4 vData;
+
+void main() {
+  vec2 velocity = texture(uVelocity, aPosition).xy;
+  vec2 position = aPosition + velocity * uTexelSize * uDt * uSpeed;
+
+  float age = aData.x + uDt;
+  float lifespan = aData.y;
+
+  // Respawn when the particle dies or drifts outside the domain. The seed is
+  // rotated each time so a particle does not repeat the same track forever.
+  bool dead = age >= lifespan
+    || position.x < -0.01 || position.x > 1.01
+    || position.y < -0.01 || position.y > 1.01;
+
+  if (dead) {
+    float seed = fract(aData.w + uTime * 0.7311 + float(gl_VertexID) * 0.00137);
+    position = hash21(seed * 4093.17 + 11.7);
+    age = 0.0;
+    lifespan = uLifeMin + hash11(seed * 811.3 + 3.1) * uLifeSpan;
+    vData = vec4(age, lifespan, aData.z, seed);
+  } else {
+    vData = vec4(age, lifespan, aData.z, aData.w);
+  }
+
+  vPosition = position;
+  // Transform feedback only; the position output is unused by the rasteriser.
+  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+}
+`;
+
+/** Required companion stage for the feedback program (rasterisation is off). */
+const PARTICLE_UPDATE_FRAG = `${FRAG_HEAD}
+void main() {
+  fragColor = vec4(0.0);
+}
+`;
+
+/** Point-sprite draw stage. Colour comes from the ink field at the particle. */
+const PARTICLE_RENDER_VERT = `${VERT_HEAD}
+layout(location = 0) in vec2 aPosition;
+layout(location = 1) in vec4 aData;
+
+uniform sampler2D uDye;
+uniform sampler2D uVelocity;
+uniform vec2 uTexelSize;
+uniform float uSize;
+uniform float uOpacity;
+uniform float uPixelRatio;
+
+out vec3 vColor;
+out float vAlpha;
+
+void main() {
+  gl_Position = vec4(aPosition * 2.0 - 1.0, 0.0, 1.0);
+
+  float t = clamp(aData.x / max(aData.y, 0.0001), 0.0, 1.0);
+  // Fade in quickly, hold, then fade out: no popping at either end of life.
+  float envelope = smoothstep(0.0, 0.10, t) * (1.0 - smoothstep(0.62, 1.0, t));
+
+  float sizeSeed = aData.z;                 // 0..1
+  float speed = length(texture(uVelocity, aPosition).xy * uTexelSize);
+
+  gl_PointSize = uSize * uPixelRatio * (0.45 + sizeSeed * 1.25)
+               * (1.0 + min(speed * 3.0, 1.1));
+
+  vec3 ink = texture(uDye, aPosition).rgb;
+  float inkLuma = dot(ink, vec3(0.299, 0.587, 0.114));
+
+  // Tint towards the local ink but keep a cool highlight so particles read as
+  // glints on the water rather than as another layer of dye.
+  vec3 highlight = mix(vec3(0.55, 0.72, 1.0), normalize(ink + 0.0001), min(inkLuma * 2.2, 1.0));
+  vColor = mix(vec3(0.62, 0.78, 1.0), highlight, 0.75);
+
+  // Brighter where the ink is and where the flow is fast; dim in still water.
+  float energy = 0.28 + min(inkLuma * 1.5, 0.85) + min(speed * 2.2, 0.55);
+  vAlpha = envelope * uOpacity * energy * (0.55 + 0.45 * aData.w);
+}
+`;
+
+/** Soft round sprite, premultiplied for additive blending. */
+const PARTICLE_RENDER_FRAG = `${FRAG_HEAD}
+in vec3 vColor;
+in float vAlpha;
+
+void main() {
+  vec2 d = gl_PointCoord - 0.5;
+  float r2 = dot(d, d);
+  if (r2 > 0.25) discard;                    // circular sprite, no square edges
+
+  // Squared smooth falloff => tight core with a soft halo.
+  float falloff = 1.0 - r2 * 4.0;
+  falloff *= falloff;
+
+  float alpha = clamp(falloff * vAlpha, 0.0, 1.0);
+  fragColor = vec4(vColor * alpha, alpha);   // premultiplied, blend = (ONE, ONE)
+}
+`;
+
+// ---- src/particles.js ----------------------------------------------
+/**
+ * GPU particle system (WebGL2 transform feedback).
+ *
+ * State lives permanently in two interleaved vertex buffers. Each frame the
+ * update program reads buffer A, integrates position/age against the fluid
+ * velocity texture and writes buffer B via transform feedback; the buffers then
+ * swap and the render program draws B directly as GL_POINTS.
+ *
+ * Nothing is read back to the CPU and no buffer is re-uploaded after startup,
+ * so raising the particle count costs nothing but fill rate.
+ *
+ * Interleaved layout, 6 floats (24 bytes) per particle:
+ *   [0..1] position (normalised simulation space)
+ *   [2]    age (seconds)
+ *   [3]    lifespan (seconds)
+ *   [4]    size seed 0..1
+ *   [5]    identity seed 0..1
+ */
+
+
+const FLOATS_PER_PARTICLE = 6;
+const STRIDE = FLOATS_PER_PARTICLE * 4;
+
+class ParticleSystem {
+  /**
+   * @param {WebGL2RenderingContext} gl
+   * @param {object} config shared mutable config
+   */
+  constructor(gl, config) {
+    this.gl = gl;
+    this.config = config;
+    this.capacity = MAX_PARTICLES;
+    this.time = 0;
+    this.sourceIndex = 0;
+
+    this.updateProgram = new Program(gl, PARTICLE_UPDATE_VERT, PARTICLE_UPDATE_FRAG, {
+      label: 'particleUpdate',
+      feedbackVaryings: ['vPosition', 'vData'],
+    });
+    this.renderProgram = new Program(gl, PARTICLE_RENDER_VERT, PARTICLE_RENDER_FRAG, {
+      label: 'particleRender',
+    });
+
+    // One scratch array, reused by reset(); never allocated per frame.
+    this.seedData = new Float32Array(this.capacity * FLOATS_PER_PARTICLE);
+
+    this.buffers = [gl.createBuffer(), gl.createBuffer()];
+    this.vaos = [gl.createVertexArray(), gl.createVertexArray()];
+    this.transformFeedback = gl.createTransformFeedback();
+
+    for (let i = 0; i < 2; i++) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers[i]);
+      gl.bufferData(gl.ARRAY_BUFFER, this.seedData.byteLength, gl.DYNAMIC_COPY);
+
+      gl.bindVertexArray(this.vaos[i]);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, STRIDE, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, STRIDE, 8);
+      gl.bindVertexArray(null);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+    this.reset();
+  }
+
+  /** Number of particles actually simulated and drawn this frame. */
+  get count() {
+    return Math.max(0, Math.min(this.capacity, this.config.particleCount | 0));
+  }
+
+  /**
+   * Fill both buffers with a fresh random population. Both get identical data
+   * so raising the count later exposes valid (not stale-garbage) particles.
+   */
+  reset() {
+    const gl = this.gl;
+    const data = this.seedData;
+    const { particleLifeMin, particleLifeMax } = this.config;
+    const lifeSpan = Math.max(0.1, particleLifeMax - particleLifeMin);
+
+    for (let i = 0, o = 0; i < this.capacity; i++, o += FLOATS_PER_PARTICLE) {
+      data[o] = Math.random();                                   // x
+      data[o + 1] = Math.random();                               // y
+      // Stagger initial ages so the population does not blink in unison.
+      data[o + 3] = particleLifeMin + Math.random() * lifeSpan;  // lifespan
+      data[o + 2] = Math.random() * data[o + 3];                 // age
+      data[o + 4] = Math.random();                               // size seed
+      data[o + 5] = Math.random();                               // identity seed
+    }
+
+    for (let i = 0; i < 2; i++) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers[i]);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    this.sourceIndex = 0;
+    this.time = 0;
+  }
+
+  /**
+   * Integrate one step. Rasterisation is disabled so this pass costs only the
+   * vertex work plus one velocity texture fetch per particle.
+   * @param {number} dt seconds
+   * @param {import('./fluid.js').FluidSimulation} fluid
+   */
+  update(dt, fluid) {
+    const gl = this.gl;
+    const count = this.count;
+    if (count === 0) return;
+
+    this.time += dt;
+    const destIndex = this.sourceIndex ^ 1;
+    this.updateProgram.bind();
+    const u = this.updateProgram.uniforms;
+
+    gl.uniform1i(u.uVelocity, fluid.velocity.read.attach(0));
+    gl.uniform2f(u.uTexelSize, fluid.velocity.texelSizeX, fluid.velocity.texelSizeY);
+    gl.uniform1f(u.uDt, dt);
+    gl.uniform1f(u.uSpeed, this.config.particleSpeed);
+    gl.uniform1f(u.uTime, this.time);
+    gl.uniform1f(u.uLifeMin, this.config.particleLifeMin);
+    gl.uniform1f(u.uLifeSpan,
+      Math.max(0.1, this.config.particleLifeMax - this.config.particleLifeMin));
+
+    // A buffer may not be bound to ARRAY_BUFFER and TRANSFORM_FEEDBACK_BUFFER
+    // at the same time, so clear the generic binding first.
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindVertexArray(this.vaos[this.sourceIndex]);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, this.transformFeedback);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, this.buffers[destIndex]);
+
+    gl.enable(gl.RASTERIZER_DISCARD);
+    gl.beginTransformFeedback(gl.POINTS);
+    gl.drawArrays(gl.POINTS, 0, count);
+    gl.endTransformFeedback();
+    gl.disable(gl.RASTERIZER_DISCARD);
+
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    gl.bindVertexArray(null);
+
+    this.sourceIndex = destIndex;
+  }
+
+  /**
+   * Draw the current state additively over the composited fluid.
+   * @param {import('./fluid.js').FluidSimulation} fluid
+   * @param {number} pixelRatio device pixel ratio the canvas was sized with
+   */
+  render(fluid, pixelRatio) {
+    const gl = this.gl;
+    const count = this.count;
+    if (count === 0) return;
+
+    this.renderProgram.bind();
+    const u = this.renderProgram.uniforms;
+
+    gl.uniform1i(u.uDye, fluid.dye.read.attach(0));
+    gl.uniform1i(u.uVelocity, fluid.velocity.read.attach(1));
+    gl.uniform2f(u.uTexelSize, fluid.velocity.texelSizeX, fluid.velocity.texelSizeY);
+    gl.uniform1f(u.uSize, this.config.particleSize);
+    gl.uniform1f(u.uOpacity, this.config.particleOpacity);
+    gl.uniform1f(u.uPixelRatio, pixelRatio);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+
+    // Premultiplied additive: bright where particles pile up, never opaque.
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+
+    gl.bindVertexArray(this.vaos[this.sourceIndex]);
+    gl.drawArrays(gl.POINTS, 0, count);
+    gl.bindVertexArray(null);
+
+    gl.disable(gl.BLEND);
+  }
+
+  dispose() {
+    const gl = this.gl;
+    for (const buffer of this.buffers) gl.deleteBuffer(buffer);
+    for (const vao of this.vaos) gl.deleteVertexArray(vao);
+    gl.deleteTransformFeedback(this.transformFeedback);
+    this.updateProgram.dispose();
+    this.renderProgram.dispose();
+    this.buffers.length = 0;
+    this.vaos.length = 0;
+  }
+}
+
+// ---- src/input.js --------------------------------------------------
+/**
+ * Pointer input.
+ *
+ * Uses Pointer Events exclusively, so mouse, touch and stylus all arrive
+ * through one code path and multiple simultaneous touches are tracked
+ * independently. Pointer records are pooled — no object is allocated while the
+ * user is moving.
+ *
+ * Coordinates are normalised to 0..1 with the origin at the bottom-left to
+ * match GL texture space, and are always derived from the canvas bounding rect
+ * so they stay correct after a resize.
+ */
+
+/** Reusable pointer record. */
+class PointerRecord {
+  constructor() {
+    this.reset(-1);
+  }
+
+  reset(id) {
+    this.id = id;
+    this.x = 0;
+    this.y = 0;
+    this.prevX = 0;
+    this.prevY = 0;
+    this.down = false;
+    this.moved = false;
+    this.hueOffset = Math.random() * 0.2;
+    this.pressure = 1;
+  }
+}
+
+class InputManager {
+  /**
+   * @param {HTMLCanvasElement} canvas
+   * @param {object} config shared mutable config
+   */
+  constructor(canvas, config) {
+    this.canvas = canvas;
+    this.config = config;
+
+    /** @type {Map<number, PointerRecord>} */
+    this.pointers = new Map();
+    /** @type {PointerRecord[]} */
+    this.pool = [];
+
+    /** Global hue phase, advanced every frame by the colour-cycle speed. */
+    this.hue = Math.random();
+    /** Seconds since the last real pointer movement (drives idle behaviour). */
+    this.idleTime = 0;
+
+    /** Scratch colour object reused by `colorAt` — never allocated per splat. */
+    this.scratchColor = { r: 0, g: 0, b: 0 };
+
+    /**
+     * Cached canvas rect. Reading getBoundingClientRect() inside pointermove
+     * would force a layout on every event, so it is refreshed only on resize.
+     */
+    this.bounds = { left: 0, top: 0, width: 1, height: 1 };
+    this.updateBounds();
+
+    this.#bind();
+  }
+
+  /** Re-read the canvas rect. Must be called whenever the canvas is resized. */
+  updateBounds() {
+    const rect = this.canvas.getBoundingClientRect();
+    this.bounds.left = rect.left;
+    this.bounds.top = rect.top;
+    this.bounds.width = rect.width || 1;
+    this.bounds.height = rect.height || 1;
+  }
+
+  #bind() {
+    const canvas = this.canvas;
+    const opts = { passive: false };
+
+    this.onPointerDown = (e) => {
+      const p = this.#acquire(e.pointerId);
+      this.#setPosition(p, e, true);
+      p.down = true;
+      p.pressure = readPressure(e);
+      this.idleTime = 0;
+      // Keep receiving moves when the drag leaves the canvas.
+      if (canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      }
+      e.preventDefault();
+    };
+
+    this.onPointerMove = (e) => {
+      let p = this.pointers.get(e.pointerId);
+      if (!p) {
+        // Hovering mouse / pen: start tracking on the first move.
+        p = this.#acquire(e.pointerId);
+        this.#setPosition(p, e, true);
+        return;
+      }
+      this.#setPosition(p, e, false);
+      p.pressure = readPressure(e);
+      p.moved = true;
+      this.idleTime = 0;
+      e.preventDefault();
+    };
+
+    this.onPointerUp = (e) => {
+      const p = this.pointers.get(e.pointerId);
+      if (!p) return;
+      p.down = false;
+      // A mouse keeps hovering after the button is released; touch/pen do not.
+      if (e.pointerType !== 'mouse') this.#release(e.pointerId);
+      if (canvas.releasePointerCapture && canvas.hasPointerCapture?.(e.pointerId)) {
+        try { canvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+      }
+    };
+
+    this.onPointerLeave = (e) => this.#release(e.pointerId);
+    this.onContextMenu = (e) => e.preventDefault();
+    // Belt and braces alongside `touch-action: none` in CSS.
+    this.onTouchMove = (e) => e.preventDefault();
+
+    canvas.addEventListener('pointerdown', this.onPointerDown, opts);
+    canvas.addEventListener('pointermove', this.onPointerMove, opts);
+    window.addEventListener('pointerup', this.onPointerUp, opts);
+    window.addEventListener('pointercancel', this.onPointerUp, opts);
+    canvas.addEventListener('pointerleave', this.onPointerLeave, opts);
+    canvas.addEventListener('contextmenu', this.onContextMenu);
+    canvas.addEventListener('touchmove', this.onTouchMove, opts);
+  }
+
+  #acquire(id) {
+    let p = this.pointers.get(id);
+    if (p) return p;
+    p = this.pool.pop() || new PointerRecord();
+    p.reset(id);
+    this.pointers.set(id, p);
+    return p;
+  }
+
+  #release(id) {
+    const p = this.pointers.get(id);
+    if (!p) return;
+    this.pointers.delete(id);
+    if (this.pool.length < 16) this.pool.push(p);
+  }
+
+  /** Convert a client-space event to normalised GL coordinates. */
+  #setPosition(p, event, snap) {
+    const b = this.bounds;
+    const x = (event.clientX - b.left) / b.width;
+    const y = 1 - (event.clientY - b.top) / b.height;
+    p.x = x;
+    p.y = y;
+    if (snap) { p.prevX = x; p.prevY = y; }
+    // `prev` is deliberately NOT advanced here: the render loop consumes the
+    // whole accumulated segment once per frame, so several move events between
+    // two frames become one long (sub-divided) stroke instead of being lost.
+  }
+
+  /** Advance the colour cycle and the idle timer. Call once per frame. */
+  advance(dt) {
+    this.hue = (this.hue + dt * this.config.colorSpeed) % 1;
+    this.idleTime += dt;
+  }
+
+  /** True when nothing has moved for longer than the configured idle delay. */
+  get isIdle() {
+    return this.idleTime > this.config.idleDelay;
+  }
+
+  /**
+   * Ink colour for a pointer (or for ambient drops when `offset` is supplied).
+   * Returns the shared scratch object — copy it if you need to keep it.
+   */
+  colorAt(offset = 0, saturation = 0.85, value = 1) {
+    return hsvToRgb(this.scratchColor, (this.hue + offset) % 1, saturation, value);
+  }
+
+  /** Aspect-correct the horizontal component of a pointer delta. */
+  correctDeltaX(delta) {
+    const aspect = this.canvas.width / this.canvas.height;
+    return aspect < 1 ? delta * aspect : delta;
+  }
+
+  /** Aspect-correct the vertical component of a pointer delta. */
+  correctDeltaY(delta) {
+    const aspect = this.canvas.width / this.canvas.height;
+    return aspect > 1 ? delta / aspect : delta;
+  }
+
+  dispose() {
+    const canvas = this.canvas;
+    canvas.removeEventListener('pointerdown', this.onPointerDown);
+    canvas.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
+    canvas.removeEventListener('pointerleave', this.onPointerLeave);
+    canvas.removeEventListener('contextmenu', this.onContextMenu);
+    canvas.removeEventListener('touchmove', this.onTouchMove);
+    this.pointers.clear();
+    this.pool.length = 0;
+  }
+}
+
+/**
+ * Only a stylus reports meaningful pressure. A mouse reports 0.5 while a button
+ * is held and 0 otherwise, and touch is unreliable — scaling ink by either
+ * would make a drag deposit *less* ink than a hover, so both are pinned to 1.
+ */
+function readPressure(event) {
+  if (event.pointerType !== 'pen') return 1;
+  return event.pressure > 0 ? Math.max(0.15, event.pressure) : 1;
+}
+
+/**
+ * HSV -> RGB writing into `out`. Kept here (rather than in a shader) because
+ * splat colours are uniforms, and this runs a handful of times per frame.
+ */
+function hsvToRgb(out, h, s, v) {
+  const i = Math.floor(h * 6);
+  const f = h * 6 - i;
+  const p = v * (1 - s);
+  const q = v * (1 - f * s);
+  const t = v * (1 - (1 - f) * s);
+
+  switch (i % 6) {
+    case 0: out.r = v; out.g = t; out.b = p; break;
+    case 1: out.r = q; out.g = v; out.b = p; break;
+    case 2: out.r = p; out.g = v; out.b = t; break;
+    case 3: out.r = p; out.g = q; out.b = v; break;
+    case 4: out.r = t; out.g = p; out.b = v; break;
+    default: out.r = v; out.g = p; out.b = q; break;
+  }
+  return out;
+}
+
+// ---- src/ui.js -----------------------------------------------------
+/**
+ * Control panel.
+ *
+ * The panel is built once from a declarative spec and then writes directly
+ * into the shared `config` object — there is no state duplication, no
+ * observers and no per-frame DOM work. The only recurring DOM writes are the
+ * three `textContent` updates in `setStats`, which are throttled by the caller
+ * and skipped when the value has not changed.
+ */
+
+
+/** Slider definitions, grouped in panel order. */
+const SLIDER_GROUPS = [
+  {
+    label: 'Simulation',
+    items: [
+      {
+        key: 'quality',
+        name: 'Fluid resolution',
+        min: 0,
+        max: QUALITY_LEVELS.length - 1,
+        step: 1,
+        format: (v) => QUALITY_LEVELS[v].name,
+        hook: 'quality',
+      },
+      { key: 'viscosity', name: 'Viscosity', min: 0, max: 4, step: 0.01, format: f2 },
+      { key: 'vorticity', name: 'Vorticity', min: 0, max: 60, step: 0.5, format: f1 },
+      { key: 'dyeDissipation', name: 'Dye dissipation', min: 0, max: 4, step: 0.01, format: f2 },
+      { key: 'ambientForce', name: 'Ambient motion', min: 0, max: 3, step: 0.01, format: f2 },
+    ],
+  },
+  {
+    label: 'Pointer',
+    items: [
+      { key: 'pointerForce', name: 'Pointer force', min: 200, max: 16000, step: 50, format: f0 },
+      { key: 'inkAmount', name: 'Ink amount', min: 0, max: 1.2, step: 0.005, format: f2 },
+      { key: 'splatRadius', name: 'Splat radius', min: 0.02, max: 0.8, step: 0.005, format: f2 },
+    ],
+  },
+  {
+    label: 'Ripples',
+    items: [
+      { key: 'rippleStrength', name: 'Ripple strength', min: 0, max: 2, step: 0.01, format: f2 },
+      { key: 'rippleDamping', name: 'Ripple damping', min: 0.95, max: 0.9999, step: 0.0001, format: f4 },
+      { key: 'refraction', name: 'Refraction', min: 0, max: 1.5, step: 0.01, format: f2 },
+      { key: 'specular', name: 'Surface sheen', min: 0, max: 2, step: 0.01, format: f2 },
+    ],
+  },
+  {
+    label: 'Particles',
+    items: [
+      {
+        key: 'particleCount',
+        name: 'Particle count',
+        min: 0,
+        max: MAX_PARTICLES,
+        step: 1000,
+        format: (v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)),
+      },
+      { key: 'particleSize', name: 'Particle size', min: 0.5, max: 6, step: 0.1, format: f1 },
+      { key: 'particleOpacity', name: 'Particle glow', min: 0, max: 1, step: 0.01, format: f2 },
+      { key: 'particleSpeed', name: 'Particle drift', min: 0, max: 3, step: 0.01, format: f2 },
+    ],
+  },
+  {
+    label: 'Look',
+    items: [
+      { key: 'colorSpeed', name: 'Colour cycling', min: 0, max: 1.5, step: 0.005, format: f3 },
+      { key: 'bloomIntensity', name: 'Bloom', min: 0, max: 2, step: 0.01, format: f2 },
+      { key: 'bloomThreshold', name: 'Bloom threshold', min: 0.05, max: 1.5, step: 0.01, format: f2 },
+      { key: 'exposure', name: 'Exposure', min: 0.3, max: 3, step: 0.01, format: f2 },
+    ],
+  },
+];
+
+const TOGGLES = [
+  { key: 'particlesEnabled', name: 'Particles' },
+  { key: 'bloom', name: 'Bloom / glow' },
+  { key: 'showStats', name: 'Performance display', hook: 'stats' },
+  { key: 'adaptiveQuality', name: 'Adaptive quality' },
+];
+
+function f0(v) { return String(Math.round(v)); }
+function f1(v) { return v.toFixed(1); }
+function f2(v) { return v.toFixed(2); }
+function f3(v) { return v.toFixed(3); }
+function f4(v) { return v.toFixed(4); }
+
+/**
+ * @param {object} hooks
+ * @param {() => void} hooks.onQualityChange  reallocate simulation targets
+ * @param {() => void} hooks.onReset          clear fields + reseed particles
+ * @param {() => void} hooks.onSplash         random ink burst
+ * @param {(paused: boolean) => void} hooks.onPauseChange
+ */
+function createUI(hooks) {
+  const panel = document.getElementById('panel');
+  const body = document.getElementById('panel-body');
+  const toggleButton = document.getElementById('panel-toggle');
+  const statsEl = document.getElementById('stats');
+  const hintEl = document.getElementById('hint');
+
+  const fpsEl = document.getElementById('stat-fps');
+  const particlesEl = document.getElementById('stat-particles');
+  const resEl = document.getElementById('stat-res');
+
+  /** Live slider/label registry so external changes can refresh the panel. */
+  const bindings = [];
+
+  for (const group of SLIDER_GROUPS) {
+    const heading = document.createElement('div');
+    heading.className = 'group__label';
+    heading.textContent = group.label;
+    body.appendChild(heading);
+
+    for (const spec of group.items) {
+      bindings.push(buildSlider(body, spec, hooks));
+    }
+  }
+
+  const toggleHeading = document.createElement('div');
+  toggleHeading.className = 'group__label';
+  toggleHeading.textContent = 'Options';
+  body.appendChild(toggleHeading);
+
+  for (const spec of TOGGLES) {
+    bindings.push(buildToggle(body, spec, hooks, () => applyStatsVisibility()));
+  }
+
+  // --- buttons ---------------------------------------------------------
+  const buttons = document.createElement('div');
+  buttons.className = 'buttons';
+  body.appendChild(buttons);
+
+  const pauseButton = makeButton(buttons, 'Pause', () => setPaused(!config.paused));
+  makeButton(buttons, 'Splash', () => hooks.onSplash());
+  const resetButton = makeButton(buttons, 'Reset simulation', () => doReset());
+  resetButton.classList.add('btn--wide');
+
+  const note = document.createElement('p');
+  note.className = 'note';
+  note.innerHTML = '<kbd>space</kbd> pause &middot; <kbd>R</kbd> reset &middot; '
+    + '<kbd>P</kbd> particles &middot; <kbd>S</kbd> stats &middot; <kbd>H</kbd> panel';
+  body.appendChild(note);
+
+  // --- panel collapse ---------------------------------------------------
+  let collapsed = false;
+  function setCollapsed(value) {
+    collapsed = value;
+    panel.classList.toggle('is-collapsed', collapsed);
+    toggleButton.textContent = collapsed ? '+' : '–';
+    toggleButton.setAttribute('aria-expanded', String(!collapsed));
+  }
+  toggleButton.addEventListener('click', () => setCollapsed(!collapsed));
+
+  // Start collapsed on narrow screens so the canvas is not covered.
+  if (window.innerWidth < 720) setCollapsed(true);
+
+  // --- actions ----------------------------------------------------------
+  function setPaused(value) {
+    config.paused = value;
+    pauseButton.textContent = value ? 'Resume' : 'Pause';
+    hooks.onPauseChange(value);
+  }
+
+  function doReset() {
+    const wasCollapsed = collapsed;
+    resetConfig();
+    refresh();
+    setCollapsed(wasCollapsed);
+    setPaused(false);
+    applyStatsVisibility();
+    hooks.onQualityChange();
+    hooks.onReset();
+  }
+
+  function applyStatsVisibility() {
+    statsEl.hidden = !config.showStats;
+  }
+  applyStatsVisibility();
+
+  /** Push current config values back into every control (after a reset). */
+  function refresh() {
+    for (const binding of bindings) binding.refresh();
+  }
+
+  // --- keyboard shortcuts ------------------------------------------------
+  function onKeyDown(event) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+    switch (event.key.toLowerCase()) {
+      case ' ':
+      case 'spacebar':
+        event.preventDefault();
+        setPaused(!config.paused);
+        break;
+      case 'r': doReset(); break;
+      case 'p':
+        config.particlesEnabled = !config.particlesEnabled;
+        refresh();
+        break;
+      case 's':
+        config.showStats = !config.showStats;
+        applyStatsVisibility();
+        refresh();
+        break;
+      case 'h': setCollapsed(!collapsed); break;
+      default: break;
+    }
+  }
+  window.addEventListener('keydown', onKeyDown);
+
+  // --- hint fade ---------------------------------------------------------
+  let hintHidden = false;
+  function hideHint() {
+    if (hintHidden) return;
+    hintHidden = true;
+    hintEl.classList.add('is-hidden');
+  }
+  window.setTimeout(hideHint, 6000);
+
+  // --- stats -------------------------------------------------------------
+  let lastFps = -1;
+  let lastParticles = -1;
+  let lastRes = '';
+
+  return {
+    /** Throttled, change-guarded stats write. No layout is read here. */
+    setStats(fps, particleCount, resolutionLabel) {
+      if (!config.showStats) return;
+      if (fps !== lastFps) { fpsEl.textContent = String(fps); lastFps = fps; }
+      if (particleCount !== lastParticles) {
+        particlesEl.textContent = particleCount.toLocaleString('en-US');
+        lastParticles = particleCount;
+      }
+      if (resolutionLabel !== lastRes) {
+        resEl.textContent = resolutionLabel;
+        lastRes = resolutionLabel;
+      }
+    },
+    /** Called by the adaptive-quality watchdog so the slider stays truthful. */
+    refresh,
+    setPaused,
+    hideHint,
+    dispose() {
+      window.removeEventListener('keydown', onKeyDown);
+      body.replaceChildren();
+    },
+  };
+}
+
+function buildSlider(parent, spec, hooks) {
+  const row = document.createElement('div');
+  row.className = 'ctrl';
+
+  const head = document.createElement('div');
+  head.className = 'ctrl__head';
+
+  const name = document.createElement('span');
+  name.className = 'ctrl__name';
+  name.textContent = spec.name;
+
+  const value = document.createElement('span');
+  value.className = 'ctrl__value';
+
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = String(spec.min);
+  input.max = String(spec.max);
+  input.step = String(spec.step);
+  input.setAttribute('aria-label', spec.name);
+
+  head.append(name, value);
+  row.append(head, input);
+  parent.appendChild(row);
+
+  function paint() {
+    const current = config[spec.key];
+    input.value = String(current);
+    value.textContent = spec.format(current);
+  }
+
+  input.addEventListener('input', () => {
+    const parsed = spec.step >= 1 ? parseInt(input.value, 10) : parseFloat(input.value);
+    config[spec.key] = parsed;
+    value.textContent = spec.format(parsed);
+    if (spec.hook === 'quality') hooks.onQualityChange();
+  });
+
+  paint();
+  return { refresh: paint };
+}
+
+function buildToggle(parent, spec, hooks, onStatsChange) {
+  const row = document.createElement('label');
+  row.className = 'toggle';
+  row.tabIndex = 0;
+  row.setAttribute('role', 'switch');
+
+  const name = document.createElement('span');
+  name.textContent = spec.name;
+
+  const knob = document.createElement('span');
+  knob.className = 'toggle__switch';
+
+  row.append(name, knob);
+  parent.appendChild(row);
+
+  function paint() {
+    const on = !!config[spec.key];
+    row.classList.toggle('is-on', on);
+    row.setAttribute('aria-checked', String(on));
+  }
+
+  function flip() {
+    config[spec.key] = !config[spec.key];
+    paint();
+    if (spec.hook === 'stats') onStatsChange();
+  }
+
+  row.addEventListener('click', flip);
+  row.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      flip();
+    }
+  });
+
+  paint();
+  return { refresh: paint };
+}
+
+function makeButton(parent, label, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn';
+  button.textContent = label;
+  button.addEventListener('click', onClick);
+  parent.appendChild(button);
+  return button;
+}
+
+// ---- src/quality.js ------------------------------------------------
+/**
+ * Adaptive quality watchdog.
+ *
+ * Watches an exponential moving average of the frame time and, when the frame
+ * budget is *sustainably* blown, walks the cost down one step at a time:
+ *
+ *   1. drop a fluid resolution tier   (biggest win, least visible)
+ *   2. shed particles, never below MIN_ADAPTIVE_PARTICLES
+ *   3. switch bloom off               (last resort)
+ *
+ * It only ever reduces quality. Recovering automatically would oscillate
+ * against the very load that triggered the drop; the user can raise quality
+ * again from the panel or with Reset.
+ */
+
+/** Frame-time EMA above this (ms) for longer than the cooldown triggers a drop. */
+const DEGRADE_FRAME_MS = 23; // ~43 fps
+/** The watchdog will never reduce the particle count below this. */
+const MIN_ADAPTIVE_PARTICLES = 20000;
+/** Minimum gap between two automatic changes, so each one can be measured. */
+const DEGRADE_COOLDOWN_MS = 2500;
+/** Frames longer than this are treated as stalls (tab switch, GC) and ignored. */
+const STALL_FRAME_MS = 200;
+/** Smoothing factor of the frame-time EMA. */
+const EMA_ALPHA = 0.06;
+const NOMINAL_FRAME_MS = 1000 / 60;
+
+class QualityWatchdog {
+  /**
+   * @param {object} config shared mutable config
+   * @param {{onQualityChange: () => void, onChanged: (reason: string) => void}} hooks
+   */
+  constructor(config, hooks) {
+    this.config = config;
+    this.hooks = hooks;
+    this.emaFrameMs = NOMINAL_FRAME_MS;
+    this.lastChangeMs = 0;
+    this.warmupUntilMs = 0;
+  }
+
+  /** Suppress measurement for `ms` — used at startup and after tab switches. */
+  warmup(nowMs, ms = 1500) {
+    this.warmupUntilMs = nowMs + ms;
+    this.emaFrameMs = NOMINAL_FRAME_MS;
+    this.lastChangeMs = nowMs;
+  }
+
+  /**
+   * Feed one frame. Returns the name of the change that was applied, or null.
+   * @param {number} nowMs
+   * @param {number} frameMs
+   * @returns {string|null}
+   */
+  sample(nowMs, frameMs) {
+    if (nowMs < this.warmupUntilMs || frameMs > STALL_FRAME_MS) return null;
+    this.emaFrameMs += (frameMs - this.emaFrameMs) * EMA_ALPHA;
+
+    if (!this.config.adaptiveQuality) return null;
+    if (this.emaFrameMs <= DEGRADE_FRAME_MS) return null;
+    if (nowMs - this.lastChangeMs < DEGRADE_COOLDOWN_MS) return null;
+
+    const reason = this.#degrade();
+    if (!reason) return null;
+
+    this.lastChangeMs = nowMs;
+    this.emaFrameMs = NOMINAL_FRAME_MS; // re-measure from scratch
+    this.hooks.onChanged?.(reason);
+    return reason;
+  }
+
+  /** Apply the cheapest-looking reduction still available. */
+  #degrade() {
+    const config = this.config;
+
+    if (config.quality > 0) {
+      config.quality -= 1;
+      this.hooks.onQualityChange();
+      return 'resolution';
+    }
+
+    if (config.particleCount > MIN_ADAPTIVE_PARTICLES) {
+      config.particleCount = Math.max(
+        MIN_ADAPTIVE_PARTICLES,
+        Math.round(config.particleCount * 0.7),
+      );
+      return 'particles';
+    }
+
+    if (config.bloom) {
+      config.bloom = false;
+      return 'bloom';
+    }
+
+    return null; // nothing left to give up
+  }
+}
+
+// ---- src/main.js ---------------------------------------------------
+/**
+ * Application entry point: wiring, the render loop, resize handling, the
+ * adaptive-quality watchdog and WebGL context-loss recovery.
+ */
+
+
+/** Longest pointer stroke segment (in normalised units) before subdividing. */
+const MAX_SEGMENT = 0.014;
+/** Upper bound on sub-splats per pointer per frame — caps worst-case cost. */
+const MAX_SUBSPLATS = 14;
+
+const canvas = document.getElementById('scene');
+const fallback = document.getElementById('fallback');
+const fallbackReason = document.getElementById('fallback-reason');
+
+/** Scratch objects — reused every frame, never re-allocated. */
+const splatColor = { r: 0, g: 0, b: 0 };
+
+const created = createContext(canvas);
+if (created.error) {
+  showFallback(created.error);
+} else {
+  start(created.gl, created.ext);
+}
+
+function showFallback(message) {
+  fallbackReason.textContent = message;
+  fallback.hidden = false;
+  canvas.style.display = 'none';
+  document.getElementById('panel').style.display = 'none';
+  document.getElementById('stats').style.display = 'none';
+  document.getElementById('hint').style.display = 'none';
+}
+
+function start(gl, initialExt) {
+  let ext = initialExt;
+  let blitter = null;
+  let fluid = null;
+  let particles = null;
+  let input = null;
+  let ui = null;
+
+  let rafHandle = 0;
+  let running = false;
+  let contextLost = false;
+
+  let lastTime = performance.now();
+  let pixelRatio = 1;
+
+  // FPS accounting (windowed, so the readout is stable).
+  let framesInWindow = 0;
+  let windowStart = lastTime;
+  let displayedFps = 0;
+
+  /** @type {QualityWatchdog} */
+  let watchdog = null;
+
+  // Ambient (idle) ink drops.
+  let ambientTimer = 0;
+
+  // ---------------------------------------------------------------- boot
+
+  try {
+    blitter = new Blitter(gl);
+    fluid = new FluidSimulation(gl, ext, blitter, config);
+    particles = new ParticleSystem(gl, config);
+  } catch (error) {
+    console.error(error);
+    showFallback(`The simulation failed to initialise: ${error.message}`);
+    return;
+  }
+
+  input = new InputManager(canvas, config);
+
+  function applyQualityChange() {
+    try {
+      fluid.resize();
+    } catch (error) {
+      console.error('Failed to reallocate simulation targets:', error);
+    }
+  }
+
+  watchdog = new QualityWatchdog(config, {
+    onQualityChange: applyQualityChange,
+    onChanged: (reason) => {
+      console.info(`Adaptive quality: reduced ${reason} to hold the frame budget.`);
+      ui.refresh();
+    },
+  });
+  watchdog.warmup(lastTime);
+
+  ui = createUI({
+    onQualityChange: () => {
+      applyQualityChange();
+      watchdog.warmup(performance.now());
+    },
+    onReset: () => {
+      fluid.clear();
+      particles.reset();
+      ambientTimer = 0;
+      watchdog.warmup(performance.now());
+      initialSplash();
+    },
+    onSplash: () => initialSplash(),
+    onPauseChange: () => { /* the loop reads config.paused directly */ },
+  });
+
+  resizeCanvas();
+  initialSplash();
+
+  // ------------------------------------------------------------- resizing
+
+  function resizeCanvas() {
+    pixelRatio = Math.min(window.devicePixelRatio || 1, config.maxDevicePixelRatio);
+
+    const width = Math.max(1, Math.round(canvas.clientWidth * pixelRatio));
+    const height = Math.max(1, Math.round(canvas.clientHeight * pixelRatio));
+
+    input.updateBounds();
+    if (canvas.width === width && canvas.height === height) return false;
+
+    canvas.width = width;
+    canvas.height = height;
+    try {
+      fluid.resize();
+    } catch (error) {
+      console.error('Resize failed:', error);
+    }
+    return true;
+  }
+
+  const resizeObserver = new ResizeObserver(() => resizeCanvas());
+  resizeObserver.observe(canvas);
+  // devicePixelRatio can change without a size change (monitor switch, zoom).
+  window.addEventListener('resize', resizeCanvas);
+
+  // ---------------------------------------------------------------- input
+
+  /**
+   * Turn accumulated pointer movement into force + ink + ripple splats.
+   * Long strokes are subdivided so a fast flick deposits a continuous trail
+   * instead of one enormous impulse (which is what destabilises the solver).
+   */
+  function processPointers(dt) {
+    for (const pointer of input.pointers.values()) {
+      if (!pointer.moved) continue;
+      pointer.moved = false;
+
+      const startX = pointer.prevX;
+      const startY = pointer.prevY;
+      const rawX = pointer.x - startX;
+      const rawY = pointer.y - startY;
+      const dx = input.correctDeltaX(rawX);
+      const dy = input.correctDeltaY(rawY);
+      const distance = Math.hypot(dx, dy);
+
+      pointer.prevX = pointer.x;
+      pointer.prevY = pointer.y;
+      if (distance < 1e-5) continue;
+
+      // While paused the stroke is still consumed (so it does not accumulate
+      // into one huge impulse on resume) but nothing is injected.
+      if (config.paused) continue;
+
+      const steps = Math.min(MAX_SUBSPLATS, Math.max(1, Math.ceil(distance / MAX_SEGMENT)));
+      const invSteps = 1 / steps;
+
+      // Total injected momentum is independent of how finely we subdivide.
+      const forceX = dx * config.pointerForce * invSteps;
+      const forceY = dy * config.pointerForce * invSteps;
+
+      // Speed in screens/second drives ink volume and ripple amplitude.
+      const speed = distance / Math.max(dt, 1 / 240);
+      const intensity = Math.min(1, 0.3 + speed * 0.55);
+      const inkScale = config.inkAmount * intensity * pointer.pressure / Math.sqrt(steps);
+
+      const color = input.colorAt(pointer.hueOffset);
+      splatColor.r = color.r * inkScale;
+      splatColor.g = color.g * inkScale;
+      splatColor.b = color.b * inkScale;
+
+      const ripple = config.rippleStrength * intensity * invSteps;
+
+      // Walk the segment from the previous frame's position to the current one.
+      for (let i = 1; i <= steps; i++) {
+        const t = i * invSteps;
+        fluid.splat(
+          startX + rawX * t,
+          startY + rawY * t,
+          forceX, forceY, splatColor, ripple,
+        );
+      }
+    }
+  }
+
+  /** Keep the tank alive: periodic ink drops once the pointer has gone quiet. */
+  function ambientDrops(dt) {
+    if (config.paused || !input.isIdle || config.inkAmount <= 0) return;
+    ambientTimer -= dt;
+    if (ambientTimer > 0) return;
+    ambientTimer = config.ambientSplatInterval * (0.7 + Math.random() * 0.6);
+
+    const x = 0.12 + Math.random() * 0.76;
+    const y = 0.12 + Math.random() * 0.76;
+    const angle = Math.random() * Math.PI * 2;
+    const strength = config.pointerForce * (0.0009 + Math.random() * 0.0016);
+
+    const color = input.colorAt(Math.random() * 0.12);
+    const amount = config.inkAmount * 0.9;
+    splatColor.r = color.r * amount;
+    splatColor.g = color.g * amount;
+    splatColor.b = color.b * amount;
+
+    fluid.splat(x, y, Math.cos(angle) * strength, Math.sin(angle) * strength,
+      splatColor, config.rippleStrength * 0.8);
+  }
+
+  /** A burst of ink used at startup, on reset, and by the Splash button. */
+  function initialSplash() {
+    const count = 9;
+    for (let i = 0; i < count; i++) {
+      const x = 0.15 + Math.random() * 0.7;
+      const y = 0.15 + Math.random() * 0.7;
+      const angle = Math.random() * Math.PI * 2;
+      const strength = 800 + Math.random() * 1600;
+
+      const color = input.colorAt(i / count, 0.9, 1);
+      const amount = Math.max(config.inkAmount, 0.2) * 1.2;
+      splatColor.r = color.r * amount;
+      splatColor.g = color.g * amount;
+      splatColor.b = color.b * amount;
+
+      fluid.splat(x, y, Math.cos(angle) * strength, Math.sin(angle) * strength,
+        splatColor, config.rippleStrength * 1.4);
+    }
+    input.idleTime = 0;
+  }
+
+  // ------------------------------------------------------------- the loop
+
+  function frame(now) {
+    rafHandle = requestAnimationFrame(frame);
+    if (contextLost) return;
+
+    const frameMs = now - lastTime;
+    lastTime = now;
+
+    // Clamp to keep the solver stable after a stall, tab switch or breakpoint.
+    const dt = Math.min(Math.max(frameMs / 1000, config.minTimestep), config.maxTimestep);
+
+    input.advance(dt);
+    processPointers(dt);
+    ambientDrops(dt);
+
+    if (!config.paused) {
+      fluid.step(dt);
+      if (config.particlesEnabled) particles.update(dt, fluid);
+    }
+
+    fluid.render();
+    if (config.particlesEnabled) particles.render(fluid, pixelRatio);
+
+    // --- stats + watchdog ---
+    framesInWindow++;
+    if (now - windowStart >= 500) {
+      displayedFps = Math.round((framesInWindow * 1000) / (now - windowStart));
+      framesInWindow = 0;
+      windowStart = now;
+      ui.setStats(
+        displayedFps,
+        config.particlesEnabled ? particles.count : 0,
+        `${fluid.simWidth}×${fluid.simHeight}`,
+      );
+    }
+    watchdog.sample(now, frameMs);
+  }
+
+  function startLoop() {
+    if (running) return;
+    running = true;
+    lastTime = performance.now();
+    windowStart = lastTime;
+    framesInWindow = 0;
+    rafHandle = requestAnimationFrame(frame);
+  }
+
+  function stopLoop() {
+    running = false;
+    cancelAnimationFrame(rafHandle);
+    rafHandle = 0;
+  }
+
+  // --------------------------------------------------------- context loss
+
+  canvas.addEventListener('webglcontextlost', (event) => {
+    // Preventing the default is what makes restoration possible at all.
+    event.preventDefault();
+    contextLost = true;
+    stopLoop();
+    console.warn('WebGL context lost — waiting for restoration.');
+  }, false);
+
+  canvas.addEventListener('webglcontextrestored', () => {
+    console.info('WebGL context restored — rebuilding GPU resources.');
+    try {
+      // Enabled extensions and fixed-function state are part of the context:
+      // both are back at their defaults and must be re-established *before*
+      // any float render target is allocated.
+      ext = acquireExtensions(gl);
+      if (!ext.colorBufferFloat) {
+        throw new Error('float render targets are unavailable on the restored context');
+      }
+      applyDefaultState(gl);
+
+      // Every GL object from the old context is gone; rebuild from scratch.
+      blitter = new Blitter(gl);
+      fluid = new FluidSimulation(gl, ext, blitter, config);
+      particles = new ParticleSystem(gl, config);
+      contextLost = false;
+      resizeCanvas();
+      initialSplash();
+      watchdog.warmup(performance.now());
+      startLoop();
+    } catch (error) {
+      console.error(error);
+      showFallback(`Could not rebuild after context loss: ${error.message}`);
+    }
+  }, false);
+
+  // Avoid a huge first dt (and a velocity explosion) when returning to the tab.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      lastTime = performance.now();
+      windowStart = lastTime;
+      framesInWindow = 0;
+      watchdog.warmup(lastTime, 1000);
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    stopLoop();
+    resizeObserver.disconnect();
+    input.dispose();
+    ui.dispose();
+    particles.dispose();
+    fluid.dispose();
+    blitter.dispose();
+  });
+
+  // Fade the hint away as soon as the user actually interacts.
+  canvas.addEventListener('pointerdown', () => ui.hideHint(), { once: true });
+  canvas.addEventListener('pointermove', () => ui.hideHint(), { once: true });
+
+  startLoop();
+
+  // Small debugging handle. Uses getters so it keeps pointing at the live
+  // objects even after a context-loss rebuild replaces them.
+  window.__fluid = {
+    config,
+    input,
+    MAX_PARTICLES,
+    get fluid() { return fluid; },
+    get particles() { return particles; },
+    get running() { return running && !contextLost; },
+  };
+}
+})();
+  </script>
+</body>
+</html>
